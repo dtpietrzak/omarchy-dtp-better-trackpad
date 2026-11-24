@@ -72,8 +72,6 @@
 #define MAX_STEP_MM 8.0
 /* Ending a glide that has run down: hold still for a couple of frames, then lift. */
 #define END_SETTLE_MS 16.0
-/* Lifting two fingers can brush the pad once more just after; that doesn't stop the glide. */
-#define CANCEL_GUARD_MS 40.0
 /* A finger whose contact has shrunk below this share of its biggest is lifting. libinput ends
  * a touch on size alone (for Apple touchpads), a frame or two before the touchpad says it lifted,
  * so the lift is held back from there. */
@@ -126,6 +124,7 @@ static struct {
 	enum vstate vs;
 	enum settle_why why;
 	double hold_since, settle_until;
+	int held_tid[2]; /* the two contacts whose lift is being held back */
 	int vslot[2];
 	double vx[2], vy[2];
 	int vsave[2][NMT];
@@ -1270,6 +1269,18 @@ static void scan(void)
 
 /* ---- Reading the touchpad ----------------------------------------------------------- */
 
+/* A real contact that isn't one of the two being held back. */
+static bool new_contact(void)
+{
+	for (int s = 0; s < S.nslots; s++) {
+		int tid = libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID);
+
+		if (tid >= 0 && tid != S.held_tid[0] && tid != S.held_tid[1])
+			return true;
+	}
+	return false;
+}
+
 static void process_frame(void)
 {
 	int real = real_contacts();
@@ -1283,6 +1294,10 @@ static void process_frame(void)
 			/* The end of a two-finger scroll: hold the lift back. */
 			S.vs = V_HOLD;
 			S.hold_since = now_ms();
+			S.held_tid[0] = S.held_tid[1] = -1;
+			for (int sl = 0, k = 0; sl < S.nslots && k < 2; sl++)
+				if (mt(sl, ABS_MT_TRACKING_ID) >= 0)
+					S.held_tid[k++] = mt(sl, ABS_MT_TRACKING_ID); /* the real ids, as last copied */
 			if (real == 0)
 				decide();
 			break;
@@ -1292,6 +1307,12 @@ static void process_frame(void)
 	case V_HOLD:
 		if (real == 0) {
 			decide();
+		} else if (new_contact()) {
+			/* A finger landed for the next scroll while the last one was still lifting:
+			 * that scroll is over, and this one starts now. */
+			S.vs = V_PASS;
+			mo_cancel(&S.mo);
+			handover();
 		} else if (real >= 2 && !lifting) {
 			/* The fingers pressed on again: just scrolling on. */
 			S.vs = V_PASS;
@@ -1299,15 +1320,21 @@ static void process_frame(void)
 		}
 		break;
 	case V_COAST:
-		if (real > 0 && now_ms() - S.coast_started >= CANCEL_GUARD_MS) {
-			/* Like a hand on a spinning wheel: it stops now. */
+		if (real > 0) {
+			/* Like a hand on a spinning wheel: it stops now, and the fingers take over at
+			 * once, so a quick second scroll isn't lost. No settle: libinput reports the
+			 * touch to apps, and those that coast by themselves stop on it. */
 			begin_settle(SETTLE_CANCEL, "stopped by a touch");
+			finish_settle();
 		}
 		break;
 	case V_SETTLE:
-		if (real > 0 && S.why == SETTLE_WRAP) {
-			S.why = SETTLE_CANCEL;
-			mo_stop(&S.mo);
+		if (real > 0) {
+			if (S.why == SETTLE_WRAP) {
+				S.why = SETTLE_CANCEL;
+				mo_stop(&S.mo);
+			}
+			finish_settle();
 		}
 		break;
 	}

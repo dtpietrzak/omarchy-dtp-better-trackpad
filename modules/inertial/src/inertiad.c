@@ -39,6 +39,7 @@
 #define CONF_DEFAULT "/etc/omarchy-dtp-inertial/inertial.conf"
 #define TICK_NS 8000000L /* 125 steps a second */
 #define MAX_WATCH 8
+#define SCAN_EVERY_MS 3000.0
 #define VIRTUAL_NAME "omarchy-dtp-inertial virtual mouse"
 
 struct watch {
@@ -419,6 +420,7 @@ int main(int argc, char **argv)
 	sigset_t mask;
 	int sfd, ifd = -1, opt;
 	char conf_dir[256], conf_name[128];
+	double last_scan = 0;
 
 	S.conf_path = CONF_DEFAULT;
 	inertial_config_defaults(&S.cfg);
@@ -484,12 +486,16 @@ int main(int argc, char **argv)
 
 	printf("omarchy-dtp-inertiad started (%s)\n", S.cfg.enabled ? "on" : "off");
 	scan_devices(false);
+	last_scan = now_ms();
 
 	for (;;) {
 		struct pollfd pfd[4 + MAX_WATCH];
 		int n = 0, li_idx, t_idx, s_idx, i_idx, w_idx;
-		/* Look for a touchpad that appeared (or came back from suspend) every few seconds. */
-		int timeout = 3000;
+		/* Look for a touchpad that appeared (or came back from suspend) every few seconds,
+		 * and only then: opening every input device is slow, and doing it on each wake-up
+		 * made libinput report "event processing lagging behind". */
+		double until_scan = SCAN_EVERY_MS - (now_ms() - last_scan);
+		int timeout = until_scan < 0 ? 0 : (int)until_scan + 1;
 
 		li_idx = n;
 		pfd[n++] = (struct pollfd){ libinput_get_fd(S.li), POLLIN, 0 };
@@ -537,7 +543,10 @@ int main(int argc, char **argv)
 		for (int i = S.nwatch - 1; i >= 0; i--)
 			if (i + w_idx < n && (pfd[i + w_idx].revents & (POLLIN | POLLERR | POLLHUP)))
 				handle_touch(i);
-		scan_devices(false);
+		if (now_ms() - last_scan >= SCAN_EVERY_MS) {
+			scan_devices(false);
+			last_scan = now_ms();
+		}
 	}
 out:
 	cancel("stopping");

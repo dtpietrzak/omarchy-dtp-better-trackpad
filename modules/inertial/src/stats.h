@@ -16,11 +16,16 @@ struct inertial_stats {
 	const char *state;    /* "idle", "scrolling" or "coasting" */
 	double finger_speed;  /* the fingers' speed right now, px/s, while scrolling */
 	double events_per_s;  /* touchpad scroll events a second, over the last second */
+	double step_raw;      /* the last scroll step as libinput gave it, before the touchpad scroll factor */
+	double step_px;       /* ... and in pixels, after it */
+	double peak_speed;    /* the fastest the fingers went since this scroll began, px/s */
 	int lifts, flicks;
 
 	struct {
 		bool any;
 		double speed;       /* release speed, px/s */
+		double peak;        /* the fastest that scroll went, px/s */
+		double gap_ms;      /* from the last scroll step to the lift being reported */
 		bool coasted;
 		double tau_ms;      /* the time constant chosen for it */
 		double total_ms;    /* about how long the whole glide lasts */

@@ -73,6 +73,8 @@ static struct {
 	double last_stats_write;
 	struct inertial_stats stats; /* the running totals and history; the rest is filled in per write */
 	double last_scroll_ms;       /* daemon clock, when the fingers last scrolled */
+	double last_step_t;          /* libinput clock, time of the last scroll step */
+	double step_raw, step_px, peak;
 	double ev_times[EV_RING];
 	int ev_head;
 	double coast_started;
@@ -235,7 +237,7 @@ static double events_per_second(double t)
 	return n;
 }
 
-static void note_lift(double speed, bool coasted)
+static void note_lift(double speed, bool coasted, double lift_t)
 {
 	struct inertial_stats *st = &S.stats;
 
@@ -245,6 +247,9 @@ static void note_lift(double speed, bool coasted)
 	st->last.any = true;
 	st->last.speed = speed;
 	st->last.coasted = coasted;
+	st->last.peak = S.peak;
+	st->last.gap_ms = S.last_step_t > 0 ? lift_t - S.last_step_t : 0;
+	S.peak = 0;
 	st->last.tau_ms = coasted ? S.mo.tau * 1000.0 : 0;
 	st->last.total_ms = coasted ? S.mo.tau * 1000.0 * log(fmax(speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)) : 0;
 	st->last.distance_px = 0;
@@ -282,6 +287,9 @@ static void write_stats(bool force)
 	st.state = S.ticking ? "coasting" : (t - S.last_scroll_ms < 200.0 ? "scrolling" : "idle");
 	st.finger_speed = !S.ticking && t - S.last_scroll_ms < 200.0 ? mo_current_speed(&S.mo, &S.cfg) : 0;
 	st.events_per_s = events_per_second(t);
+	st.step_raw = S.step_raw;
+	st.step_px = S.step_px;
+	st.peak_speed = S.peak;
 	if (S.ticking) {
 		st.coast.speed = hypot(S.mo.vx, S.mo.vy);
 		st.coast.elapsed_ms = t - S.coast_started;
@@ -397,14 +405,14 @@ static void handle_libinput(void)
 					stop_ticking();
 				if (mo_lift(&S.mo, t, &S.cfg)) {
 					S.flick_speed = hypot(S.mo.vx, S.mo.vy);
-					note_lift(S.mo.last_speed, true);
+					note_lift(S.mo.last_speed, true, t);
 					if (S.cfg.debug)
 						printf("flick: %.0f px/s (v %.0f, h %.0f), time constant %.0f ms, about %.0f ms in all\n", S.flick_speed,
 						       S.mo.vy, S.mo.vx, S.mo.tau * 1000.0,
 						       S.mo.tau * 1000.0 * log(fmax(S.flick_speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)));
 					start_coast();
 				} else {
-					note_lift(S.mo.last_speed, false);
+					note_lift(S.mo.last_speed, false, t);
 					if (S.cfg.debug)
 						printf("lift: %.0f px/s, no coast\n", S.mo.last_speed);
 				}
@@ -414,6 +422,15 @@ static void handle_libinput(void)
 				/* Into pixels, the way the compositor scales this touchpad. */
 				mo_feed(&S.mo, t, dx * S.cfg.touchpad_scroll_factor, dy * S.cfg.touchpad_scroll_factor);
 				note_scroll_event();
+				S.last_step_t = t;
+				S.step_raw = hypot(dx, dy);
+				S.step_px = S.step_raw * S.cfg.touchpad_scroll_factor;
+				{
+					double now_speed = mo_current_speed(&S.mo, &S.cfg);
+
+					if (now_speed > S.peak)
+						S.peak = now_speed;
+				}
 			}
 			break;
 		}

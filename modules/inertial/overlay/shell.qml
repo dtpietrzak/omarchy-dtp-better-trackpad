@@ -135,7 +135,20 @@ ShellRoot {
                     Text { y: 24; anchors.right: parent.right; text: "max " + (root.s ? root.fmt(root.s.settings.maxVelocity) : ""); color: root.dim; font.family: root.mono; font.pixelSize: 9 }
                 }
 
-                Text { visible: root.fresh; text: "events/s  " + (root.s ? root.fmt(root.s.eventsPerSecond) : ""); color: root.dim; font.family: root.mono; font.pixelSize: 11 }
+                Text {
+                    visible: root.fresh
+                    color: root.dim
+                    font.family: root.mono
+                    font.pixelSize: 11
+                    text: root.s ? "step " + root.s.stepRaw.toFixed(1) + " raw = " + root.s.stepPx.toFixed(1) + " px  ·  " + root.fmt(root.s.eventsPerSecond) + "/s" : ""
+                }
+                Text {
+                    visible: root.fresh && root.s.state === "scrolling"
+                    color: root.dim
+                    font.family: root.mono
+                    font.pixelSize: 11
+                    text: root.s ? "peak " + root.fmt(root.s.peakSpeed) + " px/s" : ""
+                }
 
                 Rectangle { visible: root.fresh; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.1) }
 
@@ -149,6 +162,13 @@ ShellRoot {
                     font.family: root.mono
                     font.pixelSize: 11
                     text: root.s ? root.fmt(root.s.last.speed) + " px/s  " + (root.s.last.coasted ? "→ coasts" : "→ no coast (under min)") : ""
+                }
+                Text {
+                    visible: root.fresh && root.s.last.any
+                    color: root.dim
+                    font.family: root.mono
+                    font.pixelSize: 11
+                    text: root.s ? "peak " + root.fmt(root.s.last.peak) + "  ·  gap " + root.fmt(root.s.last.gapMs) + " ms" : ""
                 }
                 Text {
                     visible: root.fresh && root.s.last.any && root.s.last.coasted

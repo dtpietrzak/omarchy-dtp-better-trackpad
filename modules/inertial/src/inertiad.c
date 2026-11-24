@@ -294,7 +294,7 @@ static void handle_libinput(void)
 						       S.mo.tau * 1000.0 * log(fmax(S.flick_speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)));
 					start_coast();
 				} else if (S.cfg.debug) {
-					printf("lift: no flick\n");
+					printf("lift: %.0f px/s, no coast\n", S.mo.last_speed);
 				}
 			} else {
 				if (S.ticking)

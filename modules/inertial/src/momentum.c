@@ -46,6 +46,7 @@ bool mo_lift(struct momentum *m, double t, const struct inertial_config *cfg)
 
 	m->active = false;
 	m->vx = m->vy = 0;
+	m->last_speed = 0;
 	if (!cfg->enabled)
 		goto done;
 
@@ -73,6 +74,7 @@ bool mo_lift(struct momentum *m, double t, const struct inertial_config *cfg)
 		double vx = sx / span, vy = sy / span;
 		double speed = hypot(vx, vy);
 
+		m->last_speed = speed;
 		if (speed < cfg->min_velocity)
 			goto done;
 		if (speed > cfg->max_velocity) {

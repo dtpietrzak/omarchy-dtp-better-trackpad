@@ -52,6 +52,7 @@ struct momentum {
 	struct { double t, dx, dy; } samples[MO_SAMPLES];
 	int head, count;
 	double vx, vy; /* pixels per second, once the fingers have lifted */
+	double last_speed; /* the release speed of the last lift, pixels per second, even when it did not coast */
 	double tau;    /* the time constant in seconds, chosen at the lift from the flick's speed */
 	bool active;
 };

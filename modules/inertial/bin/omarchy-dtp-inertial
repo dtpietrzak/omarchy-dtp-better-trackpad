@@ -22,6 +22,7 @@ Usage: omarchy-dtp-inertial <command>
                      without touching anything (default 1200 px/s)
   set <key> <value>  Change a setting, e.g. set glide_max_ms 4000
   config             Print the current settings
+  calibrate          Measure your own flicks and suggest min_velocity and max_velocity
   sync               Copy your Hyprland scroll settings into the settings file
   devices            List the touchpads it would follow (asks for sudo)
 
@@ -83,6 +84,51 @@ warn_if_stopped() {
   fi
 }
 
+# The release speeds in a file: from the daemon's "flick: N px/s" and "lift: N px/s"
+# log lines, or bare numbers, one per line.
+speeds_in() {
+  sed -n -E '/^(flick|lift): /{s/^[a-z]+: ([0-9]+) px\/s.*/\1/p;d}; s/^([0-9]+)$/\1/p' "$@"
+}
+
+# The value at fraction $1 (0 to 1) of the numbers on stdin, by nearest rank.
+percentile() {
+  sort -n | awk -v p="$1" '{ a[NR] = $1 } END { if (NR) print a[int(p * (NR - 1) + 0.5) + 1] }'
+}
+
+count() { wc -l | tr -d ' '; }
+
+# Suggest the thresholds from three files of speeds: careful scrolling, gentle flicks, hard flicks.
+#   min_velocity: between the fastest careful scrolling and the gentlest flicks, so careful
+#     scrolling stays exact and a real flick always coasts.
+#   max_velocity: the speed of your hardest flicks, so the top of the glide is reachable.
+calibrate_suggest() {
+  local careful=$1 gentle=$2 hard=$3 lo hi min max
+  for f in "$careful" "$gentle" "$hard"; do
+    (( $(speeds_in "$f" | count) >= 3 )) || fail "need at least 3 of each kind of scroll to measure; try again"
+  done
+  lo=$(speeds_in "$careful" | percentile 0.9)
+  hi=$(speeds_in "$gentle" | percentile 0.1)
+  max=$(speeds_in "$hard" | percentile 0.9)
+  if (( lo < hi )); then min=$(( (lo + hi) / 2 )); else min=$(( hi * 9 / 10 )); fi
+  max=$(( (max + 99) / 100 * 100 ))
+  (( max > min * 2 )) || max=$(( min * 2 ))
+  printf '%-18s %4s %8s %8s %8s\n' "" n slowest median fastest
+  for pair in "careful scrolling:$careful" "gentle flicks:$gentle" "hard flicks:$hard"; do
+    local label=${pair%%:*} file=${pair#*:}
+    printf '%-18s %4s %8s %8s %8s\n' "$label" "$(speeds_in "$file" | count)" \
+      "$(speeds_in "$file" | percentile 0)" "$(speeds_in "$file" | percentile 0.5)" "$(speeds_in "$file" | percentile 1)"
+  done
+  echo
+  if (( lo >= hi )); then
+    echo "Your careful scrolling and your gentle flicks overlap, so no speed separates them cleanly."
+    echo "min_velocity is set just under your gentle flicks; the fastest careful scrolling will coast a little."
+    echo
+  fi
+  echo "min_velocity = $min"
+  echo "max_velocity = $max"
+  SUGGESTED_MIN=$min SUGGESTED_MAX=$max
+}
+
 # One Hyprland option's value, from `hyprctl -j getoption`.
 hypr_option() {
   "$HYPRCTL" -j getoption "$1" 2>/dev/null | sed -n -E 's/.*"(bool|float|int)": *([^,} ]+).*/\2/p' | head -n 1
@@ -135,6 +181,46 @@ case $cmd in
   config)
     need_conf
     grep -v -E '^[[:space:]]*(#|$)' "$CONF"
+    ;;
+  calibrate)
+    need_conf
+    if [[ ${2:-} == --from ]]; then
+      [[ $# -eq 5 ]] || fail "usage: calibrate --from CAREFUL GENTLE HARD"
+      calibrate_suggest "$3" "$4" "$5"
+      exit 0
+    fi
+    service_running || fail "the daemon is not running (sudo systemctl start $SERVICE)"
+    tmp=$(mktemp -d)
+    old_debug=$(get_value debug)
+    set_value debug yes
+    trap 'set_value debug "${old_debug:-no}" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+    sleep 1
+    phase() {
+      local file=$1 prompt=$2 start
+      echo
+      echo "$prompt"
+      start=$(date +%s)
+      read -r -p "Press Enter when you are done. " _
+      sleep 0.3
+      journalctl -u "$SERVICE" --since "@$start" -o cat --no-pager 2>/dev/null | grep -E '^(flick|lift): ' >"$file" || true
+      echo "  measured $(speeds_in "$file" | count) of them"
+    }
+    echo "This measures how fast you scroll, to set min_velocity and max_velocity."
+    echo "Use two fingers on the trackpad, and lift your fingers at the end of each one."
+    phase "$tmp/careful" "1. Scroll slowly and carefully, the way you read. Do it about 8 times."
+    phase "$tmp/gentle" "2. Now give about 8 light flicks that you want to glide a little."
+    phase "$tmp/hard" "3. Now give about 8 hard flicks, the hardest you would ever do."
+    echo
+    calibrate_suggest "$tmp/careful" "$tmp/gentle" "$tmp/hard"
+    echo
+    read -r -p "Use these? [y/N] " answer
+    if [[ $answer == [yY]* ]]; then
+      set_value min_velocity "$SUGGESTED_MIN"
+      set_value max_velocity "$SUGGESTED_MAX"
+      echo "Saved. Try a flick, and adjust with: set glide_min_ms / glide_max_ms / gain"
+    else
+      echo "Nothing changed."
+    fi
     ;;
   sync)
     need_conf

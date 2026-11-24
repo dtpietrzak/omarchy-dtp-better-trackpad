@@ -52,6 +52,7 @@ It needs root because it reads the touchpad and creates a virtual mouse. The ser
 omarchy-dtp-inertial set glide_max_ms 4000   # the glide of a hard flick
 omarchy-dtp-inertial set gain 1.3       # how far it carries
 omarchy-dtp-inertial simulate 1200      # see a whole coast, without touching anything
+omarchy-dtp-inertial calibrate          # measure your own flicks and set min_velocity and max_velocity
 omarchy-dtp-inertial monitor            # watch your real flicks live
 ```
 
@@ -69,6 +70,7 @@ If most apps scroll much more or less per notch than you expect, change `gain` f
 ```
 omarchy-dtp-inertial on | off | toggle   Turn it on or off
 omarchy-dtp-inertial status              Is it on, and the recent log
+omarchy-dtp-inertial calibrate           Measure your flicks, suggest the thresholds
 omarchy-dtp-inertial monitor             Each flick, live
 omarchy-dtp-inertial simulate [px/s]     A coast with the current settings
 omarchy-dtp-inertial set <key> <value>   Change a setting

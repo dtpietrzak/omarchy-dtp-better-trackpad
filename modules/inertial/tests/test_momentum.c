@@ -169,6 +169,23 @@ static void test_no_flick_cases(void)
 	CHECK(!mo_lift(&m, t, &cfg), "off means no coasting");
 }
 
+static void test_release_speed_is_known_even_without_a_flick(void)
+{
+	struct inertial_config cfg;
+	struct momentum m;
+	double t;
+
+	inertial_config_defaults(&cfg);
+	mo_init(&m);
+	t = scroll(&m, 0, 90, 200, +1);
+	CHECK(!mo_lift(&m, t, &cfg), "slow scrolling doesn't coast");
+	CHECK(fabs(m.last_speed - 90) < 15, "but its speed is still reported, for calibrating");
+	mo_init(&m);
+	t = scroll(&m, 0, 1500, 100, +1);
+	mo_lift(&m, t + 200, &cfg);
+	CHECK(m.last_speed == 0, "a pause before lifting is a release speed of nothing");
+}
+
 static void test_speed_is_capped(void)
 {
 	struct inertial_config cfg;
@@ -311,6 +328,7 @@ int main(void)
 	test_the_coast_follows_its_time_constant();
 	test_direction_is_kept();
 	test_no_flick_cases();
+	test_release_speed_is_known_even_without_a_flick();
 	test_speed_is_capped();
 	test_touching_again_stops_it();
 	test_distance_does_not_depend_on_tick_rate();

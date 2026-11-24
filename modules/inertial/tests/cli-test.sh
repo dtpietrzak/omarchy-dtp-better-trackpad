@@ -64,6 +64,25 @@ check "simulate describes a coast" 'grep -q "coasts for about" <<<"$out"'
 out=$("$CLI" simulate 1200)
 check "simulate says when a flick is too slow" 'grep -q "does not coast" <<<"$out"'
 
+# calibrate: thresholds from three sets of measured speeds, without a touchpad.
+printf '%s\n' 40 60 80 90 100 120 140 150 160 180 >"$tmp/careful"
+printf 'flick: %s px/s (v 1, h 0), time constant 600 ms, about 2000 ms in all\n' 400 500 600 700 800 900 >"$tmp/gentle"
+printf 'lift: %s px/s, no coast\n' 2000 >"$tmp/liftline"
+printf '%s\n' 2000 2400 2800 3000 3200 3640 >"$tmp/hard"
+out=$("$CLI" calibrate --from "$tmp/careful" "$tmp/gentle" "$tmp/hard")
+check "calibrate puts min_velocity between careful scrolling and gentle flicks" 'grep -q "^min_velocity = 33[0-9]$" <<<"$out"'
+check "and max_velocity at the hardest flicks, rounded up" 'grep -q "^max_velocity = 3700$" <<<"$out"'
+check "and shows what it measured" 'grep -q "careful scrolling" <<<"$out" && grep -q "hard flicks" <<<"$out"'
+check "log lines and bare numbers are both read" '[[ $(source <(sed -n "/^speeds_in()/,/^}/p" "$CLI"); speeds_in "$tmp/gentle" "$tmp/liftline" "$tmp/careful" | wc -l) == 17 ]]'
+printf '%s\n' 100 120 140 >"$tmp/c2"
+printf '%s\n' 100 120 140 >"$tmp/g2"
+out=$("$CLI" calibrate --from "$tmp/c2" "$tmp/g2" "$tmp/hard")
+check "calibrate says so when careful scrolling and flicks overlap" 'grep -q "overlap" <<<"$out"'
+check "calibrate refuses too few measurements" '! "$CLI" calibrate --from "$tmp/c2" "$tmp/liftline" "$tmp/hard" >/dev/null 2>&1'
+before=$(cat "$tmp/conf")
+"$CLI" calibrate --from "$tmp/careful" "$tmp/gentle" "$tmp/hard" >/dev/null
+check "calibrate --from only suggests, it never saves" '[[ $(cat "$tmp/conf") == "$before" ]]'
+
 if ((failures)); then
   echo "$failures failure(s)" >&2
   exit 1

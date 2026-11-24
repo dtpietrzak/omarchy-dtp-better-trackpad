@@ -445,21 +445,24 @@ static void test_accel_curve(void)
 
 	inertial_config_defaults(&cfg);
 	/* The points themselves. */
-	CHECK(fabs(accel_speed(&cfg, 1) - 0.5) < 1e-9, "1 -> 0.5");
+	CHECK(fabs(accel_speed(&cfg, 1) - 0.1) < 1e-9, "1 -> 0.1");
+	CHECK(fabs(accel_speed(&cfg, 2) - 0.3) < 1e-9, "2 -> 0.3");
 	CHECK(fabs(accel_speed(&cfg, 5) - 1) < 1e-9, "5 -> 1");
 	CHECK(fabs(accel_speed(&cfg, 10) - 2) < 1e-9, "10 -> 2");
-	CHECK(fabs(accel_speed(&cfg, 20) - 7) < 1e-9, "20 -> 7");
-	CHECK(fabs(accel_speed(&cfg, 30) - 15) < 1e-9, "30 -> 15");
-	CHECK(fabs(accel_speed(&cfg, 60) - 60) < 1e-9, "60 -> 60");
-	CHECK(fabs(accel_speed(&cfg, 80) - 100) < 1e-9, "80 -> 100");
-	CHECK(fabs(accel_speed(&cfg, 100) - 200) < 1e-9, "100 -> 200");
+	CHECK(fabs(accel_speed(&cfg, 20) - 5) < 1e-9, "20 -> 5");
+	CHECK(fabs(accel_speed(&cfg, 30) - 10) < 1e-9, "30 -> 10");
+	CHECK(fabs(accel_speed(&cfg, 40) - 20) < 1e-9, "40 -> 20");
+	CHECK(fabs(accel_speed(&cfg, 60) - 40) < 1e-9, "60 -> 40");
+	CHECK(fabs(accel_speed(&cfg, 80) - 80) < 1e-9, "80 -> 80");
+	CHECK(fabs(accel_speed(&cfg, 100) - 150) < 1e-9, "100 -> 150");
+	CHECK(fabs(accel_speed(&cfg, 120) - 200) < 1e-9, "120 -> 200");
 	/* In between, before the first point, past the last, and the cap. */
-	CHECK(fabs(accel_speed(&cfg, 25) - 11) < 1e-9, "25 -> 11, halfway");
-	CHECK(fabs(accel_speed(&cfg, 0.5) - 0.25) < 1e-9, "0.5 -> 0.25, on the line from 0");
-	CHECK(fabs(accel_speed(&cfg, 90) - 150) < 1e-9, "90 -> 150, between the last two");
+	CHECK(fabs(accel_speed(&cfg, 25) - 7.5) < 1e-9, "25 -> 7.5, halfway");
+	CHECK(fabs(accel_speed(&cfg, 0.5) - 0.05) < 1e-9, "0.5 -> 0.05, on the line from 0");
+	CHECK(fabs(accel_speed(&cfg, 110) - 175) < 1e-9, "110 -> 175, between the last two");
 	CHECK(fabs(accel_speed(&cfg, 500) - 200) < 1e-9, "capped at 200");
-	CHECK(fabs(accel_gain(&cfg, 0) - 0.5) < 1e-9, "gain at rest is the first line's");
-	CHECK(fabs(accel_gain(&cfg, 100) - 2) < 1e-9, "gain at 100 is 2");
+	CHECK(fabs(accel_gain(&cfg, 0) - 0.1) < 1e-9, "gain at rest is the first line's");
+	CHECK(fabs(accel_gain(&cfg, 100) - 1.5) < 1e-9, "gain at 100 is 1.5");
 
 	f = fmemopen((char[]){ "accel_curve = 1:1, 4:8\naccel_max = 0\n" }, 40, "r");
 	CHECK(inertial_config_parse(f, &cfg, stderr) == 0, "a curve parses");

@@ -30,7 +30,7 @@ check "toggle turns it back on" '[[ $(value enabled) == yes ]]'
 
 "$CLI" set glide_max_ms 4321 >/dev/null
 check "set changes a value" '[[ $(value glide_max_ms) == 4321 ]]'
-check "set leaves comments alone" 'grep -q "^# The glide's decay time constant" "$tmp/conf"'
+check "set leaves comments alone" 'grep -q "^# The glide.s decay time constant" "$tmp/conf"'
 
 before=$(cat "$tmp/conf")
 check "set rejects a bad value" '! "$CLI" set glide_max_ms banana >/dev/null 2>&1'

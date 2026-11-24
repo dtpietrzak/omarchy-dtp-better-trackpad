@@ -23,7 +23,7 @@ void inertial_config_defaults(struct inertial_config *cfg)
 		.mouse_scroll_factor = 1.0,
 		.mouse_natural = false,
 		.room_mm = 1000,
-		.lift_hold_ms = 60,
+		.lift_hold_ms = 300,
 		.settle_ms = 160,
 		.accel_points = 6,
 		.accel_in = { 2, 5, 10, 20, 30, 60 },

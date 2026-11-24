@@ -135,6 +135,7 @@ static struct {
 	int size_code; /* ABS_MT_TOUCH_MAJOR, or ABS_MT_PRESSURE, or 0 */
 	int size_tid[MAX_SLOTS];
 	int size_max[MAX_SLOTS];
+	int size_peak[MAX_SLOTS][5]; /* each size axis's biggest, for the current touch in that slot */
 
 	/* Scroll acceleration: while two fingers are down, the virtual touchpad shows them
 	 * displaced by this offset, which grows by how much faster (or slower) they are made. */
@@ -337,16 +338,26 @@ static void accel_update(void)
 	S.a_ids[1] = ids[1];
 }
 
+/* The axes libinput may end a touch on when they get small. */
+static const int size_codes[5] = { ABS_MT_TOUCH_MAJOR, ABS_MT_TOUCH_MINOR, ABS_MT_WIDTH_MAJOR, ABS_MT_WIDTH_MINOR,
+				   ABS_MT_PRESSURE };
+
+static bool is_size_code(int code)
+{
+	for (int i = 0; i < 5; i++)
+		if (size_codes[i] == code)
+			return true;
+	return false;
+}
+
 /* Keep each real contact's biggest size; true when one is shrinking away, about to lift. */
 static bool track_lifting(void)
 {
 	bool lifting = false;
 
-	if (!S.size_code)
-		return false;
 	for (int s = 0; s < S.nslots; s++) {
 		int tid = libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID);
-		int size = libevdev_get_slot_value(S.up, s, S.size_code);
+		int size = S.size_code ? libevdev_get_slot_value(S.up, s, S.size_code) : 0;
 
 		if (tid < 0) {
 			S.size_tid[s] = -1;
@@ -355,13 +366,47 @@ static bool track_lifting(void)
 		if (tid != S.size_tid[s]) {
 			S.size_tid[s] = tid;
 			S.size_max[s] = 0;
+			memset(S.size_peak[s], 0, sizeof(S.size_peak[s]));
 		}
+		for (int i = 0; i < 5; i++) {
+			int v;
+
+			if (!libevdev_has_event_code(S.up, EV_ABS, size_codes[i]))
+				continue;
+			v = libevdev_get_slot_value(S.up, s, size_codes[i]);
+			if (v > S.size_peak[s][i])
+				S.size_peak[s][i] = v;
+		}
+		if (!S.size_code)
+			continue;
 		if (size > S.size_max[s])
 			S.size_max[s] = size;
 		if (S.size_max[s] > 0 && size < LIFT_RATIO * S.size_max[s])
 			lifting = true;
 	}
 	return lifting;
+}
+
+static void resync(void);
+
+/* Lift everything the virtual touchpad shows, then show the real touchpad as it is: whatever
+ * is still down arrives as a new touch, so it can't carry on the scroll it was part of. */
+static void handover(void)
+{
+	for (int s = 0; s < S.nslots; s++) {
+		if (mt(s, ABS_MT_TRACKING_ID) < 0)
+			continue;
+		out_slot(s);
+		out_ev(EV_ABS, ABS_MT_TRACKING_ID, -1);
+	}
+	for (unsigned k = BTN_TOOL_FINGER; k <= BTN_TOOL_QUADTAP; k++)
+		if (S.o_key[k])
+			out_ev(EV_KEY, k, 0);
+	if (S.o_key[BTN_TOUCH])
+		out_ev(EV_KEY, BTN_TOUCH, 0);
+	out_frame();
+	S.off_x = S.off_y = 0;
+	resync();
 }
 
 /* Make the virtual touchpad show exactly what the real one does now. */
@@ -449,12 +494,19 @@ static void forward_frame(void)
 	int ids0[2], ids1[2];
 	bool two0 = centroid(&cx0, &cy0, ids0), two1;
 
+	/* During a two-finger scroll each finger is shown at the biggest it has been in this touch,
+	 * so libinput can't end it on size as it lifts. It ends when the finger lifts, which is
+	 * the lift we hold back. Otherwise it sees one finger for a frame, which moves the pointer. */
+	bool hold_size = S.scroll_active && out_contacts() == 2;
+
 	accel_update();
 	for (int i = 0; i < S.nfb; i++) {
 		const struct input_event *e = &S.fb[i];
 
 		if (e->type == EV_SYN)
 			continue;
+		if (e->type == EV_ABS && is_size_code(e->code))
+			continue; /* written below */
 		/* Positions are written below, from the real ones plus the offset. */
 		if (e->type == EV_ABS && (e->code == ABS_MT_POSITION_X || e->code == ABS_MT_POSITION_Y ||
 					  e->code == ABS_X || e->code == ABS_Y))
@@ -465,6 +517,16 @@ static void forward_frame(void)
 		if (libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID) < 0)
 			continue;
 		out_slot(s);
+		for (int i = 0; i < 5; i++) {
+			int v;
+
+			if (!libevdev_has_event_code(S.up, EV_ABS, size_codes[i]))
+				continue;
+			v = libevdev_get_slot_value(S.up, s, size_codes[i]);
+			if (hold_size && S.size_peak[s][i] > v)
+				v = S.size_peak[s][i];
+			out_ev(EV_ABS, size_codes[i], v);
+		}
 		out_ev(EV_ABS, ABS_MT_POSITION_X, clamp_x(libevdev_get_slot_value(S.up, s, ABS_MT_POSITION_X) + S.off_x));
 		out_ev(EV_ABS, ABS_MT_POSITION_Y, clamp_y(libevdev_get_slot_value(S.up, s, ABS_MT_POSITION_Y) + S.off_y));
 	}
@@ -1540,10 +1602,13 @@ int main(int argc, char **argv)
 		if (pfd[t_idx].revents & POLLIN)
 			tick();
 		if (S.vs == V_HOLD && now_ms() - S.hold_since >= S.cfg.lift_hold_ms) {
-			/* One finger stayed down: not the end of a scroll after all. */
+			/* A finger stayed down: the scroll is over without a flick, and that finger starts
+			 * a touch of its own from here, so it doesn't fling the pointer. */
 			S.vs = V_PASS;
 			mo_cancel(&S.mo);
-			resync();
+			if (S.cfg.debug)
+				printf("lift: a finger stayed down for %.0f ms; it starts a new touch\n", S.cfg.lift_hold_ms);
+			handover();
 		}
 		attach_libinput();
 		if ((scan_at > 0 && now_ms() >= scan_at) || (!S.up && now_ms() - last_scan >= SCAN_IDLE_MS)) {

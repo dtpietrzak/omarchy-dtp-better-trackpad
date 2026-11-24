@@ -37,7 +37,7 @@ static const struct key keys[] = {
 	{ "mouse_scroll_factor", K_DOUBLE, F(mouse_scroll_factor), 0.0001, 1000 },
 	{ "mouse_natural", K_BOOL, F(mouse_natural), 0, 1 },
 	{ "room_mm", K_DOUBLE, F(room_mm), 0, 5000 },
-	{ "lift_hold_ms", K_DOUBLE, F(lift_hold_ms), 0, 200 },
+	{ "lift_hold_ms", K_DOUBLE, F(lift_hold_ms), 0, 2000 },
 	{ "settle_ms", K_DOUBLE, F(settle_ms), 0, 1000 },
 	{ "accel_curve", K_CURVE, 0, 0, 0 },
 	{ "accel_max", K_DOUBLE, F(accel_max), 0, 1e6 },

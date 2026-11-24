@@ -300,7 +300,7 @@ static void accel_update(void)
 	int ids[2];
 	bool two = real_centroid(&cx, &cy, ids);
 
-	if (S.cfg.accel_points > 0 && two && S.a_have && ids[0] == S.a_ids[0] && ids[1] == S.a_ids[1]) {
+	if (accel_on(&S.cfg) && two && S.a_have && ids[0] == S.a_ids[0] && ids[1] == S.a_ids[1]) {
 		double dx = (cx - S.a_cx) / S.res_x, dy = (cy - S.a_cy) / S.res_y, sx = 0, sy = 0, oldest = t, span, g;
 		int n = 0;
 

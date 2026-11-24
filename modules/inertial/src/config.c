@@ -20,6 +20,7 @@ struct key {
 static const struct key keys[] = {
 	{ "enabled", K_BOOL, F(enabled), 0, 1 },
 	{ "debug", K_BOOL, F(debug), 0, 1 },
+	{ "overlay", K_BOOL, F(overlay), 0, 1 },
 	{ "glide_min_ms", K_DOUBLE, F(glide_min_ms), 10, 60000 },
 	{ "glide_max_ms", K_DOUBLE, F(glide_max_ms), 10, 60000 },
 	{ "min_velocity", K_DOUBLE, F(min_velocity), 0, 1e6 },

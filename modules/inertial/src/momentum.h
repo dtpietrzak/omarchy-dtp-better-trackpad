@@ -14,6 +14,8 @@
 struct inertial_config {
 	bool enabled;
 	bool debug;
+	/* yes: write live stats for the on-screen debugger (`omarchy-dtp-inertial debug on`). */
+	bool overlay;
 	/* The decay time constant: the milliseconds for the speed to fall to 1/e (about a
 	 * third); the whole glide lasts three or four times that. It depends on how hard the
 	 * flick was: a flick at min_velocity uses glide_min_ms, one at max_velocity
@@ -64,6 +66,9 @@ void mo_feed(struct momentum *m, double t, double dx, double dy);
 
 /* The fingers lifted at time t. Returns true when momentum starts. */
 bool mo_lift(struct momentum *m, double t, const struct inertial_config *cfg);
+
+/* The fingers' speed right now, from the last few steps. Changes nothing. */
+double mo_current_speed(const struct momentum *m, const struct inertial_config *cfg);
 
 /* Anything else happened (a touch, a click, the pointer moved): stop now. */
 void mo_cancel(struct momentum *m);

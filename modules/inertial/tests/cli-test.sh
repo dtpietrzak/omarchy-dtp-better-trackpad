@@ -83,6 +83,51 @@ before=$(cat "$tmp/conf")
 "$CLI" calibrate --from "$tmp/careful" "$tmp/gentle" "$tmp/hard" >/dev/null
 check "calibrate --from only suggests, it never saves" '[[ $(cat "$tmp/conf") == "$before" ]]'
 
+# The on-screen debugger: debug on/off set the config and start/stop the overlay.
+mkdir -p "$tmp/overlay"
+echo "// overlay" >"$tmp/overlay/shell.qml"
+cat >"$tmp/quickshell" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >>"$QS_LOG"
+FAKE
+chmod +x "$tmp/quickshell"
+export QS_LOG="$tmp/qs.log" OMARCHY_DTP_INERTIAL_QUICKSHELL="$tmp/quickshell" OMARCHY_DTP_INERTIAL_OVERLAY="$tmp/overlay"
+: >"$QS_LOG"
+"$CLI" debug on >/dev/null 2>&1
+check "debug on turns the overlay setting on" '[[ $(value overlay) == yes ]]'
+check "and starts the overlay once, with no duplicates, in the background" '[[ $(cat "$QS_LOG") == "-p $tmp/overlay -n -d" ]]'
+check "debug status says on" '"$CLI" debug status | grep -q on'
+: >"$QS_LOG"
+"$CLI" debug off >/dev/null 2>&1
+check "debug off turns the setting off" '[[ $(value overlay) == no ]]'
+check "and stops the overlay" '[[ $(cat "$QS_LOG") == "kill -p $tmp/overlay" ]]'
+check "debug status says off" '"$CLI" debug status | grep -q off'
+check "debug with a bad argument fails" '! "$CLI" debug sideways >/dev/null 2>&1'
+rm "$tmp/overlay/shell.qml"
+check "debug on says so when the overlay is not installed" '! "$CLI" debug on >/dev/null 2>&1'
+check "and does not turn the setting on" '[[ $(value overlay) == no ]]'
+
+# The overlay reads these names; the daemon must write every one of them.
+sample=$("$ROOT/build/omarchy-dtp-inertiad" --sample-stats)
+check "the sample stats are valid JSON" 'python3 -m json.tool <<<"$sample" >/dev/null'
+missing=$(SAMPLE="$sample" python3 - "$ROOT/overlay/shell.qml" <<'PY'
+import json, os, re, sys
+stats = json.loads(os.environ["SAMPLE"])
+qml = open(sys.argv[1]).read()
+groups = {"s": stats, "last": stats["last"], "coast": stats["coast"], "settings": stats["settings"], "modelData": stats["history"][0]}
+missing = []
+for owner, keys in groups.items():
+    prefix = r"root\.s\." if owner == "s" else (r"modelData\." if owner == "modelData" else r"root\.s\.%s\." % owner)
+    for name in set(re.findall(prefix + r"(\w+)", qml)):
+        if owner == "s" and name in groups and name != "s":
+            continue  # a nested group, checked on its own
+        if name not in keys:
+            missing.append(owner + "." + name)
+print(" ".join(sorted(missing)))
+PY
+)
+check "every number the overlay reads is one the daemon writes (missing: $missing)" '[[ -z $missing ]]'
+
 if ((failures)); then
   echo "$failures failure(s)" >&2
   exit 1

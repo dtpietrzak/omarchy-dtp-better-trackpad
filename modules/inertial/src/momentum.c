@@ -97,6 +97,26 @@ done:
 	return m->active;
 }
 
+double mo_current_speed(const struct momentum *m, const struct inertial_config *cfg)
+{
+	double sx = 0, sy = 0, oldest = 1e18, newest = -1e18;
+	int i;
+
+	if (m->count == 0)
+		return 0;
+	newest = m->samples[(m->head - 1 + MO_SAMPLES) % MO_SAMPLES].t;
+	for (i = 0; i < m->count; i++) {
+		int idx = (m->head - 1 - i + MO_SAMPLES) % MO_SAMPLES;
+
+		if (newest - m->samples[idx].t > cfg->window_ms)
+			break;
+		sx += m->samples[idx].dx;
+		sy += m->samples[idx].dy;
+		oldest = m->samples[idx].t;
+	}
+	return hypot(sx, sy) / (fmax(newest - oldest, 30.0) / 1000.0);
+}
+
 void mo_cancel(struct momentum *m)
 {
 	m->active = false;

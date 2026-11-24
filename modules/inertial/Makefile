@@ -11,11 +11,11 @@ all: $(BIN)
 build:
 	mkdir -p build
 
-$(BIN): src/inertiad.c src/momentum.c src/config.c src/momentum.h src/config.h | build
-	$(CC) $(CFLAGS) -o $@ src/inertiad.c src/momentum.c src/config.c $(LDLIBS)
+$(BIN): src/inertiad.c src/momentum.c src/config.c src/stats.c src/momentum.h src/config.h src/stats.h | build
+	$(CC) $(CFLAGS) -o $@ src/inertiad.c src/momentum.c src/config.c src/stats.c $(LDLIBS)
 
-$(TEST): tests/test_momentum.c src/momentum.c src/config.c src/momentum.h src/config.h | build
-	$(CC) $(CFLAGS) -o $@ tests/test_momentum.c src/momentum.c src/config.c -lm
+$(TEST): tests/test_momentum.c src/momentum.c src/config.c src/stats.c src/momentum.h src/config.h src/stats.h | build
+	$(CC) $(CFLAGS) -o $@ tests/test_momentum.c src/momentum.c src/config.c src/stats.c -lm
 
 test: $(TEST) $(BIN)
 	./$(TEST)

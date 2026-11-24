@@ -28,6 +28,7 @@ esac
 echo "Removing (sudo)..."
 sudo systemctl disable --now "$SERVICE" 2>/dev/null || true
 sudo rm -f "/etc/systemd/system/$SERVICE" "$PREFIX/bin/omarchy-dtp-inertiad" "$PREFIX/bin/omarchy-dtp-inertial"
+sudo rm -rf "$PREFIX/share/omarchy-dtp-inertial"
 $keep_config || sudo rm -rf "$CONF_DIR"
 sudo systemctl daemon-reload
 echo "Removed."

@@ -13,6 +13,10 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
 
+# Where it writes the numbers for the on-screen debugger (`omarchy-dtp-inertial debug on`).
+RuntimeDirectory=omarchy-dtp-inertial
+RuntimeDirectoryMode=0755
+
 # It needs the input devices and uinput, and nothing else. It only reads the touchpad
 # (never grabs it) and sends scroll wheel events from its own virtual mouse.
 DevicePolicy=closed

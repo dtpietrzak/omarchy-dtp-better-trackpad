@@ -49,6 +49,7 @@ echo "Installing (sudo)..."
 sudo install -Dm755 "$ROOT/build/omarchy-dtp-inertiad" "$PREFIX/bin/omarchy-dtp-inertiad"
 sudo install -Dm755 "$ROOT/bin/omarchy-dtp-inertial" "$PREFIX/bin/omarchy-dtp-inertial"
 sudo install -Dm644 "$ROOT/system/$SERVICE" "/etc/systemd/system/$SERVICE"
+sudo install -Dm644 "$ROOT/overlay/shell.qml" "$PREFIX/share/omarchy-dtp-inertial/overlay/shell.qml"
 sudo install -d -m755 "$CONF_DIR"
 if sudo test -f "$CONF"; then
   echo "Keeping your settings in $CONF"

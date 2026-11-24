@@ -1,0 +1,52 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "momentum.h"
+
+/* What the on-screen debugger shows. The daemon fills one of these in and writes it
+ * out as JSON for the overlay to read; nothing here knows about devices or files, so
+ * the formatting is tested with made-up numbers. */
+
+#define STATS_HISTORY 6
+
+struct inertial_stats {
+	long long at_ms;      /* wall-clock time of this snapshot, so the overlay can tell it has gone stale */
+	const char *state;    /* "idle", "scrolling" or "coasting" */
+	double finger_speed;  /* the fingers' speed right now, px/s, while scrolling */
+	double events_per_s;  /* touchpad scroll events a second, over the last second */
+	int lifts, flicks;
+
+	struct {
+		bool any;
+		double speed;       /* release speed, px/s */
+		bool coasted;
+		double tau_ms;      /* the time constant chosen for it */
+		double total_ms;    /* about how long the whole glide lasts */
+		double distance_px; /* how far it moved the page, once finished */
+	} last;
+
+	struct {
+		double speed;       /* px/s now */
+		double elapsed_ms;
+		double distance_px; /* moved so far */
+		long wheel_units;   /* high-resolution wheel units sent so far */
+	} coast;
+
+	struct {
+		double speed;
+		bool coasted;
+	} history[STATS_HISTORY]; /* newest first */
+	int nhistory;
+
+	struct inertial_config cfg;
+	char device[96];      /* the touchpad being followed */
+};
+
+/* Writes the snapshot as one JSON object into buf. Returns its length, or -1 when it
+ * does not fit. Always valid JSON: numbers that are not finite are written as 0. */
+int stats_json(char *buf, size_t size, const struct inertial_stats *s);
+
+/* A made-up snapshot, for previewing the overlay and for tests. */
+void stats_sample(struct inertial_stats *s);

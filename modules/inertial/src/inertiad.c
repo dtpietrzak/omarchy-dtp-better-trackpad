@@ -35,11 +35,15 @@
 
 #include "config.h"
 #include "momentum.h"
+#include "stats.h"
 
 #define CONF_DEFAULT "/etc/omarchy-dtp-inertial/inertial.conf"
 #define TICK_NS 8000000L /* 125 steps a second */
 #define MAX_WATCH 8
 #define SCAN_EVERY_MS 3000.0
+#define STATS_DEFAULT_PATH "/run/omarchy-dtp-inertial/stats.json"
+#define STATS_EVERY_MS 33.0
+#define EV_RING 256
 #define VIRTUAL_NAME "omarchy-dtp-inertial virtual mouse"
 
 struct watch {
@@ -63,6 +67,16 @@ static struct {
 	/* for the log */
 	double total_x, total_y;
 	double flick_speed;
+	/* for the on-screen debugger */
+	const char *stats_path;
+	bool stats_written;
+	double last_stats_write;
+	struct inertial_stats stats; /* the running totals and history; the rest is filled in per write */
+	double last_scroll_ms;       /* daemon clock, when the fingers last scrolled */
+	double ev_times[EV_RING];
+	int ev_head;
+	double coast_started;
+	long wheel_units;
 } S = { .tfd = -1 };
 
 static double now_ms(void)
@@ -200,12 +214,103 @@ static int create_virtual_mouse(void)
 
 /* ---- Momentum ---------------------------------------------------------------- */
 
+/* ---- The on-screen debugger's numbers -------------------------------------------------- */
+
+static void note_scroll_event(void)
+{
+	double t = now_ms();
+
+	S.last_scroll_ms = t;
+	S.ev_times[S.ev_head] = t;
+	S.ev_head = (S.ev_head + 1) % EV_RING;
+}
+
+static double events_per_second(double t)
+{
+	int n = 0;
+
+	for (int i = 0; i < EV_RING; i++)
+		if (S.ev_times[i] > 0 && t - S.ev_times[i] <= 1000.0)
+			n++;
+	return n;
+}
+
+static void note_lift(double speed, bool coasted)
+{
+	struct inertial_stats *st = &S.stats;
+
+	st->lifts++;
+	if (coasted)
+		st->flicks++;
+	st->last.any = true;
+	st->last.speed = speed;
+	st->last.coasted = coasted;
+	st->last.tau_ms = coasted ? S.mo.tau * 1000.0 : 0;
+	st->last.total_ms = coasted ? S.mo.tau * 1000.0 * log(fmax(speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)) : 0;
+	st->last.distance_px = 0;
+	memmove(&st->history[1], &st->history[0], sizeof(st->history[0]) * (STATS_HISTORY - 1));
+	st->history[0].speed = speed;
+	st->history[0].coasted = coasted;
+	if (st->nhistory < STATS_HISTORY)
+		st->nhistory++;
+}
+
+/* Write the numbers where the overlay reads them: a new file moved into place, so it never
+ * reads half of one. Only when `overlay` is on, and not more than ~30 times a second. */
+static void write_stats(bool force)
+{
+	char buf[2048], tmp[300];
+	struct inertial_stats st = S.stats;
+	struct timespec wall;
+	double t = now_ms();
+	int len, fd;
+
+	if (!S.cfg.overlay) {
+		if (S.stats_written) {
+			unlink(S.stats_path);
+			S.stats_written = false;
+		}
+		return;
+	}
+	if (!force && t - S.last_stats_write < STATS_EVERY_MS)
+		return;
+	S.last_stats_write = t;
+
+	clock_gettime(CLOCK_REALTIME, &wall);
+	st.at_ms = wall.tv_sec * 1000LL + wall.tv_nsec / 1000000;
+	st.cfg = S.cfg;
+	st.state = S.ticking ? "coasting" : (t - S.last_scroll_ms < 200.0 ? "scrolling" : "idle");
+	st.finger_speed = !S.ticking && t - S.last_scroll_ms < 200.0 ? mo_current_speed(&S.mo, &S.cfg) : 0;
+	st.events_per_s = events_per_second(t);
+	if (S.ticking) {
+		st.coast.speed = hypot(S.mo.vx, S.mo.vy);
+		st.coast.elapsed_ms = t - S.coast_started;
+		st.coast.distance_px = hypot(S.total_x, S.total_y);
+		st.coast.wheel_units = S.wheel_units;
+	}
+	snprintf(st.device, sizeof(st.device), "%s", S.nwatch ? libevdev_get_name(S.watches[0].dev) : "no touchpad found");
+
+	len = stats_json(buf, sizeof(buf), &st);
+	if (len < 0)
+		return;
+	snprintf(tmp, sizeof(tmp), "%s.tmp", S.stats_path);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return;
+	if (write(fd, buf, len) == len && close(fd) == 0 && rename(tmp, S.stats_path) == 0)
+		S.stats_written = true;
+	else
+		unlink(tmp);
+}
+
 static void stop_ticking(void)
 {
 	struct itimerspec off = { 0 };
 
 	if (S.ticking && S.cfg.debug)
 		printf("coast ended: moved %.0f px down, %.0f px across\n", S.total_x, S.total_y);
+	if (S.ticking)
+		S.stats.last.distance_px = hypot(S.total_x, S.total_y);
 	S.ticking = false;
 	S.rem_x = S.rem_y = 0;
 	timerfd_settime(S.tfd, 0, &off, NULL);
@@ -246,8 +351,10 @@ static void tick(void)
 	S.total_y += dy;
 	mo_to_wheel(&S.cfg, dx, dy, &S.rem_x, &S.rem_y, &hx, &hy);
 	emit_wheel(hx, hy);
+	S.wheel_units += abs(hx) + abs(hy);
 	if (!more)
 		stop_ticking();
+	write_stats(false);
 }
 
 static void start_coast(void)
@@ -257,6 +364,8 @@ static void start_coast(void)
 	S.ticking = true;
 	S.rem_x = S.rem_y = 0;
 	S.total_x = S.total_y = 0;
+	S.wheel_units = 0;
+	S.coast_started = now_ms();
 	S.last_tick = now_ms();
 	timerfd_settime(S.tfd, 0, &spec, NULL);
 }
@@ -288,19 +397,23 @@ static void handle_libinput(void)
 					stop_ticking();
 				if (mo_lift(&S.mo, t, &S.cfg)) {
 					S.flick_speed = hypot(S.mo.vx, S.mo.vy);
+					note_lift(S.mo.last_speed, true);
 					if (S.cfg.debug)
 						printf("flick: %.0f px/s (v %.0f, h %.0f), time constant %.0f ms, about %.0f ms in all\n", S.flick_speed,
 						       S.mo.vy, S.mo.vx, S.mo.tau * 1000.0,
 						       S.mo.tau * 1000.0 * log(fmax(S.flick_speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)));
 					start_coast();
-				} else if (S.cfg.debug) {
-					printf("lift: %.0f px/s, no coast\n", S.mo.last_speed);
+				} else {
+					note_lift(S.mo.last_speed, false);
+					if (S.cfg.debug)
+						printf("lift: %.0f px/s, no coast\n", S.mo.last_speed);
 				}
 			} else {
 				if (S.ticking)
 					cancel("scrolling again");
 				/* Into pixels, the way the compositor scales this touchpad. */
 				mo_feed(&S.mo, t, dx * S.cfg.touchpad_scroll_factor, dy * S.cfg.touchpad_scroll_factor);
+				note_scroll_event();
 			}
 			break;
 		}
@@ -318,6 +431,7 @@ static void handle_libinput(void)
 		}
 		libinput_event_destroy(ev);
 	}
+	write_stats(false);
 }
 
 /* A finger landing stops the coast even before it moves: like putting a hand
@@ -393,6 +507,7 @@ static void load_config(bool report)
 	S.cfg = next;
 	if (!S.cfg.enabled)
 		cancel("turned off");
+	write_stats(true);
 	if (report)
 		printf("settings reloaded (%s, glide %.0f-%.0f ms, gain %.2f)\n", S.cfg.enabled ? "on" : "off",
 		       S.cfg.glide_min_ms, S.cfg.glide_max_ms, S.cfg.gain);
@@ -403,7 +518,8 @@ static void usage(void)
 	fprintf(stderr, "Usage: omarchy-dtp-inertiad [--config FILE]\n"
 			"       omarchy-dtp-inertiad --check-config FILE\n"
 			"       omarchy-dtp-inertiad --list\n"
-			"       omarchy-dtp-inertiad --simulate [PIXELS_PER_SECOND]\n");
+			"       omarchy-dtp-inertiad --simulate [PIXELS_PER_SECOND]\n"
+			"       omarchy-dtp-inertiad --sample-stats\n");
 }
 
 int main(int argc, char **argv)
@@ -413,6 +529,8 @@ int main(int argc, char **argv)
 		{ "check-config", required_argument, NULL, 'k' },
 		{ "list", no_argument, NULL, 'l' },
 		{ "simulate", optional_argument, NULL, 's' },
+		{ "stats", required_argument, NULL, 'f' },
+		{ "sample-stats", no_argument, NULL, 'p' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -424,6 +542,7 @@ int main(int argc, char **argv)
 	double last_scan = 0;
 
 	S.conf_path = CONF_DEFAULT;
+	S.stats_path = getenv("OMARCHY_DTP_INERTIAL_STATS") ? getenv("OMARCHY_DTP_INERTIAL_STATS") : STATS_DEFAULT_PATH;
 	inertial_config_defaults(&S.cfg);
 	while ((opt = getopt_long(argc, argv, "", opts, NULL)) != -1) {
 		switch (opt) {
@@ -439,6 +558,19 @@ int main(int argc, char **argv)
 		case 'l':
 			list = true;
 			break;
+		case 'f':
+			S.stats_path = optarg;
+			break;
+		case 'p': {
+			struct inertial_stats st;
+			char buf[2048];
+
+			stats_sample(&st);
+			if (stats_json(buf, sizeof(buf), &st) < 0)
+				return 1;
+			puts(buf);
+			return 0;
+		}
 		case 's':
 			sim = true;
 			if (optarg)
@@ -501,6 +633,10 @@ int main(int argc, char **argv)
 		double until_scan = SCAN_EVERY_MS - (now_ms() - last_scan);
 		int timeout = until_scan < 0 ? 0 : (int)until_scan + 1;
 
+		/* The on-screen debugger wants to see things settle, so wake up for it. */
+		if (S.cfg.overlay && timeout > 100)
+			timeout = 100;
+
 		li_idx = n;
 		pfd[n++] = (struct pollfd){ libinput_get_fd(S.li), POLLIN, 0 };
 		t_idx = n;
@@ -551,8 +687,11 @@ int main(int argc, char **argv)
 			scan_devices(false);
 			last_scan = now_ms();
 		}
+		write_stats(false);
 	}
 out:
+	if (S.stats_written)
+		unlink(S.stats_path);
 	cancel("stopping");
 	libinput_unref(S.li);
 	libevdev_uinput_destroy(S.ui);

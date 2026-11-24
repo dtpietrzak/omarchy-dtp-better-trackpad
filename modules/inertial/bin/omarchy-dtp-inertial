@@ -7,6 +7,8 @@ set -euo pipefail
 CONF="${OMARCHY_DTP_INERTIAL_CONF:-/etc/omarchy-dtp-inertial/inertial.conf}"
 DAEMON="${OMARCHY_DTP_INERTIAL_DAEMON:-/usr/local/bin/omarchy-dtp-inertiad}"
 HYPRCTL="${OMARCHY_DTP_INERTIAL_HYPRCTL:-hyprctl}"
+QUICKSHELL="${OMARCHY_DTP_INERTIAL_QUICKSHELL:-quickshell}"
+OVERLAY="${OMARCHY_DTP_INERTIAL_OVERLAY:-/usr/local/share/omarchy-dtp-inertial/overlay}"
 SERVICE=omarchy-dtp-inertial.service
 
 usage() {
@@ -22,6 +24,7 @@ Usage: omarchy-dtp-inertial <command>
                      without touching anything (default 1200 px/s)
   set <key> <value>  Change a setting, e.g. set glide_max_ms 4000
   config             Print the current settings
+  debug on|off       Show live scroll stats in the top-right corner of the screen
   calibrate          Measure your own flicks and suggest min_velocity and max_velocity
   sync               Copy your Hyprland scroll settings into the settings file
   devices            List the touchpads it would follow (asks for sudo)
@@ -181,6 +184,31 @@ case $cmd in
   config)
     need_conf
     grep -v -E '^[[:space:]]*(#|$)' "$CONF"
+    ;;
+  debug)
+    need_conf
+    case ${2:-status} in
+      on)
+        command -v "$QUICKSHELL" >/dev/null || fail "quickshell is needed for the on-screen debugger"
+        [[ -f $OVERLAY/shell.qml ]] || fail "the overlay is missing at $OVERLAY; run install.sh again"
+        set_value overlay yes
+        "$QUICKSHELL" -p "$OVERLAY" -n -d >/dev/null 2>&1 || fail "could not start the overlay (run this from your desktop session)"
+        echo "Debugger on. Scroll with two fingers; stats appear in the top-right corner."
+        echo "Turn it off with: omarchy-dtp-inertial debug off"
+        warn_if_stopped
+        ;;
+      off)
+        set_value overlay no
+        "$QUICKSHELL" kill -p "$OVERLAY" >/dev/null 2>&1 || true
+        echo "Debugger off."
+        ;;
+      status)
+        if [[ $(get_value overlay) == yes ]]; then echo "Debugger: on"; else echo "Debugger: off"; fi
+        ;;
+      *)
+        fail "usage: debug on|off"
+        ;;
+    esac
     ;;
   calibrate)
     need_conf

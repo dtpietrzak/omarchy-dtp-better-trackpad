@@ -1,0 +1,98 @@
+#include "stats.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+/* A finite number, or 0: JSON has no NaN or infinity. */
+static double fin(double v)
+{
+	return isfinite(v) ? v : 0.0;
+}
+
+/* The string with quotes and backslashes escaped and control characters dropped. */
+static void json_string(char *out, size_t size, const char *in)
+{
+	size_t n = 0;
+
+	for (; *in && n + 2 < size; in++) {
+		unsigned char c = (unsigned char)*in;
+
+		if (c < 0x20)
+			continue;
+		if (c == '"' || c == '\\')
+			out[n++] = '\\';
+		out[n++] = (char)c;
+	}
+	out[n] = '\0';
+}
+
+int stats_json(char *buf, size_t size, const struct inertial_stats *s)
+{
+	char device[200];
+	int n, i;
+
+	json_string(device, sizeof(device), s->device);
+	n = snprintf(buf, size,
+		     "{\"at\":%lld,\"state\":\"%s\",\"fingerSpeed\":%.0f,\"eventsPerSecond\":%.0f,"
+		     "\"lifts\":%d,\"flicks\":%d,"
+		     "\"last\":{\"any\":%s,\"speed\":%.0f,\"coasted\":%s,\"tauMs\":%.0f,\"totalMs\":%.0f,\"distancePx\":%.0f},"
+		     "\"coast\":{\"speed\":%.0f,\"elapsedMs\":%.0f,\"distancePx\":%.0f,\"wheelUnits\":%ld},"
+		     "\"settings\":{\"enabled\":%s,\"minVelocity\":%.0f,\"maxVelocity\":%.0f,\"glideMinMs\":%.0f,"
+		     "\"glideMaxMs\":%.0f,\"gain\":%.2f,\"stopVelocity\":%.0f},"
+		     "\"device\":\"%s\",\"history\":[",
+		     s->at_ms, strcmp(s->state, "scrolling") == 0 || strcmp(s->state, "coasting") == 0 ? s->state : "idle",
+		     fin(s->finger_speed), fin(s->events_per_s), s->lifts, s->flicks, s->last.any ? "true" : "false",
+		     fin(s->last.speed), s->last.coasted ? "true" : "false", fin(s->last.tau_ms), fin(s->last.total_ms),
+		     fin(s->last.distance_px), fin(s->coast.speed), fin(s->coast.elapsed_ms), fin(s->coast.distance_px),
+		     s->coast.wheel_units, s->cfg.enabled ? "true" : "false", fin(s->cfg.min_velocity),
+		     fin(s->cfg.max_velocity), fin(s->cfg.glide_min_ms), fin(s->cfg.glide_max_ms), fin(s->cfg.gain),
+		     fin(s->cfg.stop_velocity), device);
+	if (n < 0 || (size_t)n >= size)
+		return -1;
+	for (i = 0; i < s->nhistory && i < STATS_HISTORY; i++) {
+		int m = snprintf(buf + n, size - n, "%s{\"speed\":%.0f,\"coasted\":%s}", i ? "," : "", fin(s->history[i].speed),
+				 s->history[i].coasted ? "true" : "false");
+
+		if (m < 0 || (size_t)m >= size - n)
+			return -1;
+		n += m;
+	}
+	if ((size_t)n + 3 > size)
+		return -1;
+	memcpy(buf + n, "]}", 3);
+	return n + 2;
+}
+
+void stats_sample(struct inertial_stats *s)
+{
+	struct timespec ts;
+
+	memset(s, 0, sizeof(*s));
+	inertial_config_defaults(&s->cfg);
+	clock_gettime(CLOCK_REALTIME, &ts);
+	s->at_ms = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+	s->state = "coasting";
+	s->finger_speed = 0;
+	s->events_per_s = 0;
+	s->lifts = 12;
+	s->flicks = 7;
+	s->last.any = true;
+	s->last.speed = 2410;
+	s->last.coasted = true;
+	s->last.tau_ms = 1980;
+	s->last.total_ms = 8100;
+	s->last.distance_px = 0;
+	s->coast.speed = 1130;
+	s->coast.elapsed_ms = 1450;
+	s->coast.distance_px = 2980;
+	s->coast.wheel_units = 6340;
+	s->history[0] = (typeof(s->history[0])){ 2410, true };
+	s->history[1] = (typeof(s->history[0])){ 95, false };
+	s->history[2] = (typeof(s->history[0])){ 840, true };
+	s->history[3] = (typeof(s->history[0])){ 1760, true };
+	s->history[4] = (typeof(s->history[0])){ 60, false };
+	s->nhistory = 5;
+	snprintf(s->device, sizeof(s->device), "Apple MTP multi-touch (palm rejection)");
+}

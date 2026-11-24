@@ -4,6 +4,7 @@
 
 #include "../src/config.h"
 #include "../src/momentum.h"
+#include "../src/stats.h"
 
 static int failures;
 
@@ -303,6 +304,45 @@ static void test_small_amounts_add_up(void)
 	CHECK(sent >= 59 && sent <= 60, "fractions are carried, not dropped");
 }
 
+static void test_current_speed_while_scrolling(void)
+{
+	struct inertial_config cfg;
+	struct momentum m;
+
+	inertial_config_defaults(&cfg);
+	mo_init(&m);
+	CHECK(mo_current_speed(&m, &cfg) == 0, "no scrolling, no speed");
+	scroll(&m, 0, 1000, 100, +1);
+	CHECK(fabs(mo_current_speed(&m, &cfg) - 1000) < 120, "the speed so far, while the fingers are still down");
+	CHECK(m.count > 0, "and looking changes nothing");
+}
+
+static void test_stats_json(void)
+{
+	struct inertial_stats st;
+	char buf[2048], small[64];
+	int n;
+
+	stats_sample(&st);
+	n = stats_json(buf, sizeof(buf), &st);
+	CHECK(n > 100 && n == (int)strlen(buf), "the sample is written, and its length is right");
+	CHECK(strstr(buf, "\"state\":\"coasting\"") != NULL, "state");
+	CHECK(strstr(buf, "\"minVelocity\":150") != NULL, "the settings in force");
+	CHECK(strstr(buf, "\"history\":[{\"speed\":2410,\"coasted\":true}") != NULL, "history, newest first");
+	CHECK(buf[0] == '{' && buf[n - 1] == '}', "one object");
+	CHECK(stats_json(small, sizeof(small), &st) == -1, "a too-small buffer is an error, not a cut-off string");
+
+	st.finger_speed = NAN;
+	st.coast.distance_px = INFINITY;
+	st.state = "bogus";
+	snprintf(st.device, sizeof(st.device), "Pad \"quoted\" \\ and\ttab");
+	n = stats_json(buf, sizeof(buf), &st);
+	CHECK(strstr(buf, "nan") == NULL && strstr(buf, "inf") == NULL, "numbers that are not finite become 0");
+	CHECK(strstr(buf, "\"state\":\"idle\"") != NULL, "an unknown state reads as idle");
+	CHECK(strstr(buf, "\"device\":\"Pad \\\"quoted\\\" \\\\ andtab\"") != NULL, "the device name is escaped");
+	CHECK(n > 0, "and still fits");
+}
+
 static void test_config(void)
 {
 	struct inertial_config cfg;
@@ -334,6 +374,8 @@ int main(void)
 	test_distance_does_not_depend_on_tick_rate();
 	test_conversion_to_wheel();
 	test_small_amounts_add_up();
+	test_current_speed_while_scrolling();
+	test_stats_json();
 	test_config();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);

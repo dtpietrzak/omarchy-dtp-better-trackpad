@@ -444,41 +444,30 @@ static void test_accel_curve(void)
 	FILE *f;
 
 	inertial_config_defaults(&cfg);
-	/* The default polynomial, where it rises. */
-	CHECK(fabs(accel_speed(&cfg, 30) - 6.38) < 0.01, "30 -> 6.4");
-	CHECK(fabs(accel_speed(&cfg, 100) - 147.39) < 0.01, "100 -> 147");
-	CHECK(fabs(accel_speed(&cfg, 200) - 438.90) < 0.01, "200 -> 439");
-	/* Its falling start is a straight line from 0 to its low point instead. */
-	CHECK(fabs(cfg.poly_lo - 14.14) < 0.02, "the low point is found");
-	CHECK(accel_speed(&cfg, 0) == 0, "0 -> 0");
-	CHECK(accel_speed(&cfg, 7) < accel_speed(&cfg, 14) && accel_speed(&cfg, 14) < 0.1, "rises to the low point");
-	/* Capped, and level past its high point instead of falling. */
-	CHECK(fabs(accel_speed(&cfg, 250) - 500) < 1e-9, "capped at 500");
-	CHECK(fabs(accel_speed(&cfg, 400) - 500) < 1e-9, "past its high point it stays at the cap");
-	CHECK(fabs(cfg.poly_hi - 254.38) < 0.02, "the high point is found");
-	for (double x = 0; x < 1000; x += 0.5)
-		if (accel_speed(&cfg, x + 0.5) < accel_speed(&cfg, x) - 1e-9) {
-			CHECK(0, "never falls");
-			break;
-		}
+	/* The points themselves. */
+	CHECK(fabs(accel_speed(&cfg, 1) - 0.1) < 1e-9, "1 -> 0.1");
+	CHECK(fabs(accel_speed(&cfg, 2) - 0.3) < 1e-9, "2 -> 0.3");
+	CHECK(fabs(accel_speed(&cfg, 5) - 1) < 1e-9, "5 -> 1");
+	CHECK(fabs(accel_speed(&cfg, 10) - 2) < 1e-9, "10 -> 2");
+	CHECK(fabs(accel_speed(&cfg, 20) - 5) < 1e-9, "20 -> 5");
+	CHECK(fabs(accel_speed(&cfg, 30) - 10) < 1e-9, "30 -> 10");
+	CHECK(fabs(accel_speed(&cfg, 40) - 20) < 1e-9, "40 -> 20");
+	CHECK(fabs(accel_speed(&cfg, 60) - 40) < 1e-9, "60 -> 40");
+	CHECK(fabs(accel_speed(&cfg, 80) - 80) < 1e-9, "80 -> 80");
+	CHECK(fabs(accel_speed(&cfg, 100) - 150) < 1e-9, "100 -> 150");
+	CHECK(fabs(accel_speed(&cfg, 120) - 200) < 1e-9, "120 -> 200");
+	CHECK(fabs(accel_speed(&cfg, 150) - 300) < 1e-9, "150 -> 300");
+	CHECK(fabs(accel_speed(&cfg, 200) - 400) < 1e-9, "200 -> 400");
+	CHECK(fabs(accel_speed(&cfg, 225) - 450) < 1e-9, "225 -> 450, along the last line");
+	/* In between, before the first point, past the last, and the cap. */
+	CHECK(fabs(accel_speed(&cfg, 25) - 7.5) < 1e-9, "25 -> 7.5, halfway");
+	CHECK(fabs(accel_speed(&cfg, 0.5) - 0.05) < 1e-9, "0.5 -> 0.05, on the line from 0");
+	CHECK(fabs(accel_speed(&cfg, 110) - 175) < 1e-9, "110 -> 175, between the last two");
+	CHECK(fabs(accel_speed(&cfg, 500) - 500) < 1e-9, "capped at 500");
+	CHECK(fabs(accel_gain(&cfg, 0) - 0.1) < 1e-9, "gain at rest is the first line's");
+	CHECK(fabs(accel_gain(&cfg, 100) - 1.5) < 1e-9, "gain at 100 is 1.5");
 
-	/* The points, when there is no polynomial. */
-	f = fmemopen((char[]){ "accel_poly = off\naccel_curve = 2:0.5 10:10\naccel_max = 200\n" }, 63, "r");
-	CHECK(inertial_config_parse(f, &cfg, stderr) == 0, "points parse");
-	fclose(f);
-	CHECK(fabs(accel_speed(&cfg, 2) - 0.5) < 1e-9, "2 -> 0.5");
-	CHECK(fabs(accel_speed(&cfg, 6) - 5.25) < 1e-9, "6 -> 5.25, in between");
-	CHECK(fabs(accel_speed(&cfg, 1) - 0.25) < 1e-9, "1 -> 0.25, on the line from 0");
-	CHECK(fabs(accel_speed(&cfg, 20) - 21.875) < 1e-9, "20, along the last line");
-	CHECK(fabs(accel_speed(&cfg, 500) - 200) < 1e-9, "capped at 200");
-	CHECK(fabs(accel_gain(&cfg, 0) - 0.25) < 1e-9, "gain at rest is the first line's");
-
-	f = fmemopen((char[]){ "accel_poly = 0 2\n" }, 17, "r");
-	CHECK(inertial_config_parse(f, &cfg, stderr) == 0, "a polynomial parses");
-	fclose(f);
-	CHECK(fabs(accel_speed(&cfg, 50) - 100) < 1e-9, "and wins over the points");
-
-	f = fmemopen((char[]){ "accel_poly = off\naccel_curve = 1:1, 4:8\naccel_max = 0\n" }, 57, "r");
+	f = fmemopen((char[]){ "accel_curve = 1:1, 4:8\naccel_max = 0\n" }, 40, "r");
 	CHECK(inertial_config_parse(f, &cfg, stderr) == 0, "a curve parses");
 	fclose(f);
 	CHECK(cfg.accel_points == 2 && fabs(accel_speed(&cfg, 10) - (8 + 6 * 7.0 / 3)) < 1e-9, "the parsed curve is used, uncapped");

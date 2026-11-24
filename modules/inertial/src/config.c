@@ -2,12 +2,11 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum kind { K_BOOL, K_DOUBLE, K_REPLACED, K_CURVE, K_POLY };
+enum kind { K_BOOL, K_DOUBLE, K_REPLACED, K_CURVE };
 
 struct key {
 	const char *name;
@@ -41,7 +40,6 @@ static const struct key keys[] = {
 	{ "lift_hold_ms", K_DOUBLE, F(lift_hold_ms), 0, 2000 },
 	{ "settle_ms", K_DOUBLE, F(settle_ms), 0, 1000 },
 	{ "accel_curve", K_CURVE, 0, 0, 0 },
-	{ "accel_poly", K_POLY, 0, 0, 0 },
 	{ "accel_max", K_DOUBLE, F(accel_max), 0, 1e6 },
 	{ "accel_window_ms", K_DOUBLE, F(accel_window_ms), 8, 500 },
 };
@@ -85,42 +83,6 @@ static int set_curve(struct inertial_config *cfg, const char *v)
 	return 0;
 }
 
-/* "c0 c1 c2 ...", lowest power first; "off" or nothing for none. */
-static int set_poly(struct inertial_config *cfg, const char *v)
-{
-	double c[ACCEL_MAX_POLY];
-	int n = 0;
-	const char *p = v;
-
-	if (!strcmp(v, "off") || !*v) {
-		cfg->accel_poly_n = 0;
-		accel_prepare(cfg);
-		return 0;
-	}
-	while (*p) {
-		char *end;
-
-		while (*p == ' ' || *p == '\t' || *p == ',')
-			p++;
-		if (!*p)
-			break;
-		if (n == ACCEL_MAX_POLY)
-			return -1;
-		errno = 0;
-		c[n] = strtod(p, &end);
-		if (errno || end == p || !isfinite(c[n]) || (*end && *end != ' ' && *end != '\t' && *end != ','))
-			return -1;
-		p = end;
-		n++;
-	}
-	if (!n)
-		return -1;
-	cfg->accel_poly_n = n;
-	memcpy(cfg->accel_poly, c, sizeof(c[0]) * n);
-	accel_prepare(cfg);
-	return 0;
-}
-
 static char *trim(char *s)
 {
 	char *end;
@@ -151,8 +113,6 @@ static int set_value(const struct key *k, struct inertial_config *cfg, const cha
 		return -2;
 	case K_CURVE:
 		return set_curve(cfg, v);
-	case K_POLY:
-		return set_poly(cfg, v);
 	case K_DOUBLE: {
 		double d;
 

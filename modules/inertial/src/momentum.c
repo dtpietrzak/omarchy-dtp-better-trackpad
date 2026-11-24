@@ -25,14 +25,12 @@ void inertial_config_defaults(struct inertial_config *cfg)
 		.room_mm = 1000,
 		.lift_hold_ms = 300,
 		.settle_ms = 160,
-		.accel_points = 0,
-		.accel_poly_n = 4,
-		.accel_poly = { 5.5268774264226614e+000, -7.8567210600358051e-001, 2.9322543375031398e-002,
-				-7.2799490720160489e-005 },
+		.accel_points = 13,
+		.accel_in = { 1, 2, 5, 10, 20, 30, 40, 60, 80, 100, 120, 150, 200 },
+		.accel_out = { 0.1, 0.3, 1, 2, 5, 10, 20, 40, 80, 150, 200, 300, 400 },
 		.accel_max = 500,
 		.accel_window_ms = 50,
 	};
-	accel_prepare(cfg);
 }
 
 void mo_init(struct momentum *m)
@@ -194,56 +192,11 @@ bool mo_step(struct momentum *m, double dt, const struct inertial_config *cfg, d
 	return true;
 }
 
-static double poly(const struct inertial_config *cfg, double x)
-{
-	double y = 0;
-
-	for (int i = cfg->accel_poly_n - 1; i >= 0; i--)
-		y = y * x + cfg->accel_poly[i];
-	return y;
-}
-
-void accel_prepare(struct inertial_config *cfg)
-{
-	const double step = 0.01, end = 20000;
-	double x = 0;
-
-	cfg->poly_lo = 0;
-	cfg->poly_hi = INFINITY;
-	if (cfg->accel_poly_n <= 0)
-		return;
-	/* Down to its first low point, if it starts out falling. */
-	while (x < end && poly(cfg, x + step) < poly(cfg, x))
-		x += step;
-	cfg->poly_lo = x;
-	/* Up to its first high point, if it ever turns back down. */
-	while (x < end && poly(cfg, x + step) >= poly(cfg, x))
-		x += step;
-	if (x < end)
-		cfg->poly_hi = x;
-}
-
-bool accel_on(const struct inertial_config *cfg)
-{
-	return cfg->accel_poly_n > 0 || cfg->accel_points > 0;
-}
-
 double accel_speed(const struct inertial_config *cfg, double v)
 {
 	int n = cfg->accel_points;
 	double px = 0, py = 0, out, slope;
 
-	if (v < 0)
-		v = 0;
-	if (cfg->accel_poly_n > 0) {
-		if (v <= cfg->poly_lo)
-			out = cfg->poly_lo > 0 ? poly(cfg, cfg->poly_lo) * v / cfg->poly_lo : poly(cfg, 0);
-		else if (v >= cfg->poly_hi)
-			out = poly(cfg, cfg->poly_hi);
-		else
-			out = poly(cfg, v);
-		goto cap;
-	}
 	if (n <= 0)
 		return v;
 	if (v < 0)
@@ -267,10 +220,10 @@ cap:
 
 double accel_gain(const struct inertial_config *cfg, double v)
 {
-	if (!accel_on(cfg))
+	if (cfg->accel_points <= 0)
 		return 1.0;
-	if (v < 1e-6) /* the slope where it starts */
-		return cfg->accel_poly_n > 0 ? accel_speed(cfg, 1e-3) / 1e-3 : cfg->accel_out[0] / cfg->accel_in[0];
+	if (v < 1e-6) /* the slope of the first line, which starts at 0 */
+		return cfg->accel_out[0] / cfg->accel_in[0];
 	return accel_speed(cfg, v) / v;
 }
 

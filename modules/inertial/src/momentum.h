@@ -12,7 +12,6 @@
  * and settles, like a flick on a phone. */
 
 #define ACCEL_MAX_POINTS 16
-#define ACCEL_MAX_POLY 8
 
 struct inertial_config {
 	bool enabled;
@@ -66,14 +65,6 @@ struct inertial_config {
 	 * (0: no cap). No points: no acceleration. */
 	int accel_points;
 	double accel_in[ACCEL_MAX_POINTS], accel_out[ACCEL_MAX_POINTS];
-	/* Or a polynomial, which wins over the points when set: scroll = c0 + c1 x + c2 x^2 ...
-	 * It is made to rise only: from 0 a straight line up to the polynomial's first low
-	 * point (where a fit's tail would otherwise climb back up), and held level past its
-	 * first high point. poly_lo and poly_hi are those two, worked out from the coefficients
-	 * by accel_prepare. */
-	int accel_poly_n;
-	double accel_poly[ACCEL_MAX_POLY];
-	double poly_lo, poly_hi;
 	double accel_max;
 	/* The finger speed is the average over this long. */
 	double accel_window_ms;
@@ -120,12 +111,6 @@ void mo_cancel(struct momentum *m);
  * (pixels). Returns false once the momentum has ended; the final step
  * may still carry a little distance. */
 bool mo_step(struct momentum *m, double dt, const struct inertial_config *cfg, double *dx, double *dy);
-
-/* Work out the polynomial's low and high points after its coefficients change. */
-void accel_prepare(struct inertial_config *cfg);
-
-/* Whether there is any acceleration at all. */
-bool accel_on(const struct inertial_config *cfg);
 
 /* The scrolling speed the acceleration curve makes of a finger speed, both px/s. */
 double accel_speed(const struct inertial_config *cfg, double finger);

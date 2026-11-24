@@ -187,6 +187,76 @@ static void test_release_speed_is_known_even_without_a_flick(void)
 	CHECK(m.last_speed == 0, "a pause before lifting is a release speed of nothing");
 }
 
+static void test_stopping_a_coast_keeps_the_scroll_steps(void)
+{
+	/* The fingers lifting can touch the pad once more just before the lift is reported. That
+	 * stops any coast, but must not erase the speed the fingers had, or the flick that follows
+	 * is lost: it only started some of the time. */
+	struct inertial_config cfg;
+	struct momentum m;
+	double t;
+
+	inertial_config_defaults(&cfg);
+	mo_init(&m);
+	t = scroll(&m, 0, 1500, 100, +1);
+	mo_stop(&m);
+	CHECK(mo_lift(&m, t, &cfg), "a flick still starts after a stop that came just before it");
+
+	mo_init(&m);
+	t = scroll(&m, 0, 1500, 100, +1);
+	mo_cancel(&m);
+	CHECK(!mo_lift(&m, t, &cfg), "while cancel really does forget it");
+}
+
+static void test_reasons(void)
+{
+	struct inertial_config cfg;
+	struct momentum m;
+	double t;
+
+	inertial_config_defaults(&cfg);
+	mo_init(&m);
+	mo_lift(&m, 50, &cfg);
+	CHECK(m.reason == MO_NO_STEPS, "no steps before the lift");
+	mo_init(&m);
+	t = scroll(&m, 0, 1500, 100, +1);
+	mo_lift(&m, t + 400, &cfg);
+	CHECK(m.reason == MO_PAUSED, "fingers that rested");
+	mo_init(&m);
+	t = scroll(&m, 0, 1, 100, +1);
+	mo_lift(&m, t, &cfg);
+	CHECK(m.reason == MO_SLOW, "too slow");
+	mo_init(&m);
+	t = scroll(&m, 0, 1500, 100, +1);
+	mo_lift(&m, t, &cfg);
+	CHECK(m.reason == MO_COAST, "a coast says so");
+	cfg.enabled = false;
+	mo_init(&m);
+	mo_lift(&m, 50, &cfg);
+	CHECK(m.reason == MO_OFF, "off");
+}
+
+static void test_a_late_lift_report_still_coasts(void)
+{
+	/* libinput reports the lift a little after the last step. That used to throw the flick away
+	 * whenever it was more than the 80 ms window, so identical flicks coasted only some of the time. */
+	struct inertial_config cfg;
+	struct momentum m;
+	double t, last;
+
+	inertial_config_defaults(&cfg);
+	for (double gap = 5; gap <= 110; gap += 15) {
+		mo_init(&m);
+		t = scroll(&m, 0, 1500, 100, +1);
+		last = t - 8;
+		CHECK(mo_lift(&m, last + gap, &cfg), "a lift reported up to ~110 ms after the last step still coasts");
+		CHECK(fabs(hypot(m.vx, m.vy) - 1500) < 100, "and its speed doesn't depend on how late the report was");
+	}
+	mo_init(&m);
+	t = scroll(&m, 0, 1500, 100, +1);
+	CHECK(!mo_lift(&m, t - 8 + 200, &cfg), "but 200 ms of stillness is the fingers resting");
+}
+
 static void test_speed_is_capped(void)
 {
 	struct inertial_config cfg;
@@ -286,6 +356,13 @@ static void test_conversion_to_wheel(void)
 	rx = ry = 0;
 	mo_to_wheel(&cfg, 60, 0, &rx, &ry, &hx, &hy);
 	CHECK(hx == -120, "sideways is converted too");
+
+	cfg.reverse = true;
+	rx = ry = 0;
+	mo_to_wheel(&cfg, 0, 60, &rx, &ry, &hx, &hy);
+	CHECK(hy == -120, "reverse sends the coast the other way");
+	mo_to_wheel(&cfg, 60, 0, &rx, &ry, &hx, &hy);
+	CHECK(hx == 120, "sideways too");
 }
 
 static void test_small_amounts_add_up(void)
@@ -369,6 +446,9 @@ int main(void)
 	test_direction_is_kept();
 	test_no_flick_cases();
 	test_release_speed_is_known_even_without_a_flick();
+	test_stopping_a_coast_keeps_the_scroll_steps();
+	test_reasons();
+	test_a_late_lift_report_still_coasts();
 	test_speed_is_capped();
 	test_touching_again_stops_it();
 	test_distance_does_not_depend_on_tick_rate();

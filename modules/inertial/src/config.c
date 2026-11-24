@@ -33,6 +33,7 @@ static const struct key keys[] = {
 	{ "notch_px", K_DOUBLE, F(notch_px), 1, 1000 },
 	{ "touchpad_scroll_factor", K_DOUBLE, F(touchpad_scroll_factor), 0.0001, 1000 },
 	{ "touchpad_natural", K_BOOL, F(touchpad_natural), 0, 1 },
+	{ "reverse", K_BOOL, F(reverse), 0, 1 },
 	{ "mouse_scroll_factor", K_DOUBLE, F(mouse_scroll_factor), 0.0001, 1000 },
 	{ "mouse_natural", K_BOOL, F(mouse_natural), 0, 1 },
 };

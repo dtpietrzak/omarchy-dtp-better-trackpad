@@ -26,6 +26,9 @@ struct inertial_stats {
 		double speed;       /* release speed, px/s */
 		double peak;        /* the fastest that scroll went, px/s */
 		double gap_ms;      /* from the last scroll step to the lift being reported */
+		const char *reason; /* why it did or did not coast */
+		int wheel_dir;      /* the way the coast is sent: +1 wheel up (page scrolls up), -1 wheel down, 0 none */
+		int finger_dir;     /* the way the fingers were going: +1 up, -1 down, 0 none */
 		bool coasted;
 		double tau_ms;      /* the time constant chosen for it */
 		double total_ms;    /* about how long the whole glide lasts */

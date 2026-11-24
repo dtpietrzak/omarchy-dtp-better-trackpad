@@ -161,7 +161,7 @@ ShellRoot {
                     color: root.s && root.s.last.coasted ? "#22c55e" : root.fg
                     font.family: root.mono
                     font.pixelSize: 11
-                    text: root.s ? root.fmt(root.s.last.speed) + " px/s  " + (root.s.last.coasted ? "→ coasts" : "→ no coast (under min)") : ""
+                    text: root.s ? root.fmt(root.s.last.speed) + " px/s  → " + (root.s.last.coasted ? "coasts" : "no coast: " + root.s.last.reason) : ""
                 }
                 Text {
                     visible: root.fresh && root.s.last.any
@@ -169,6 +169,15 @@ ShellRoot {
                     font.family: root.mono
                     font.pixelSize: 11
                     text: root.s ? "peak " + root.fmt(root.s.last.peak) + "  ·  gap " + root.fmt(root.s.last.gapMs) + " ms" : ""
+                }
+                Text {
+                    visible: root.fresh && root.s.last.any && root.s.last.coasted
+                    color: root.fg
+                    font.family: root.mono
+                    font.pixelSize: 11
+                    // Which way the fingers went and which way the coast is sent. With natural scrolling
+                    // the page should keep going the way the fingers went.
+                    text: root.s ? "fingers " + (root.s.last.fingerDir > 0 ? "↑" : "↓") + "  → sends wheel " + (root.s.last.wheelDir > 0 ? "↑" : "↓") + " (page scrolls " + (root.s.last.wheelDir > 0 ? "up" : "down") + ")" : ""
                 }
                 Text {
                     visible: root.fresh && root.s.last.any && root.s.last.coasted

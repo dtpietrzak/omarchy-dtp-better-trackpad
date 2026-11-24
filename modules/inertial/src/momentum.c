@@ -13,12 +13,13 @@ void inertial_config_defaults(struct inertial_config *cfg)
 		.min_velocity = 150,
 		.max_velocity = 8000,
 		.window_ms = 80,
-		.pause_ms = 60,
+		.pause_ms = 120,
 		.stop_velocity = 30,
 		.gain = 1.0,
 		.notch_px = 60,
 		.touchpad_scroll_factor = 1.0,
 		.touchpad_natural = true,
+		.reverse = false,
 		.mouse_scroll_factor = 1.0,
 		.mouse_natural = false,
 	};
@@ -41,55 +42,70 @@ void mo_feed(struct momentum *m, double t, double dx, double dy)
 
 bool mo_lift(struct momentum *m, double t, const struct inertial_config *cfg)
 {
-	double sx = 0, sy = 0, oldest = t, newest = -1e18;
-	int i;
+	double sx = 0, sy = 0, oldest, newest;
+	int i, n = 0;
 
 	m->active = false;
 	m->vx = m->vy = 0;
 	m->last_speed = 0;
-	if (!cfg->enabled)
+	m->reason = MO_NO_STEPS;
+	if (!cfg->enabled) {
+		m->reason = MO_OFF;
+		goto done;
+	}
+	if (m->count == 0)
 		goto done;
 
+	/* The speed is the fingers' average over the window that ended with their last step. */
+	newest = m->samples[(m->head - 1 + MO_SAMPLES) % MO_SAMPLES].t;
+	oldest = newest;
 	for (i = 0; i < m->count; i++) {
 		int idx = (m->head - 1 - i + MO_SAMPLES) % MO_SAMPLES;
-		double st = m->samples[idx].t;
 
-		if (t - st > cfg->window_ms)
+		if (newest - m->samples[idx].t > cfg->window_ms)
 			break;
 		sx += m->samples[idx].dx;
 		sy += m->samples[idx].dy;
-		if (st < oldest)
-			oldest = st;
-		if (st > newest)
-			newest = st;
+		oldest = m->samples[idx].t;
+		n++;
 	}
-	/* Nothing recent, or the fingers rested before lifting: they stopped it. */
-	if (newest < 0 || t - newest > cfg->pause_ms)
+
+	/* Fingers that rested before lifting meant to stop. How long ago their last step was is
+	 * measured to the lift, which libinput reports a little after the fingers actually go. */
+	if (t - newest > cfg->pause_ms) {
+		m->reason = MO_PAUSED;
 		goto done;
+	}
 
 	{
-		/* Average over the window, but never over less than a few frames, so two
-		 * samples a millisecond apart can't read as an enormous speed. */
-		double span = fmax(t - oldest, 30.0) / 1000.0;
+		/* Never averaged over less than a few frames, so two steps a millisecond apart can't
+		 * read as an enormous speed. */
+		double covered = n > 1 ? (newest - oldest) * n / (n - 1) : 8.0; /* n steps cover n intervals, not n - 1 */
+		double span = fmax(covered, 30.0) / 1000.0;
 		double vx = sx / span, vy = sy / span;
 		double speed = hypot(vx, vy);
 
 		m->last_speed = speed;
-		if (speed < cfg->min_velocity)
+		if (speed < cfg->min_velocity) {
+			m->reason = MO_SLOW;
 			goto done;
+		}
 		if (speed > cfg->max_velocity) {
 			vx *= cfg->max_velocity / speed;
 			vy *= cfg->max_velocity / speed;
+			speed = cfg->max_velocity;
 		}
 		/* Linear from the slowest flick that coasts to the fastest allowed. */
-		double f = cfg->max_velocity > cfg->min_velocity
-				   ? (fmin(speed, cfg->max_velocity) - cfg->min_velocity) / (cfg->max_velocity - cfg->min_velocity)
-				   : 0.0;
-		double glide = cfg->glide_min_ms + fmax(0.0, fmin(1.0, f)) * (cfg->glide_max_ms - cfg->glide_min_ms);
+		{
+			double f = cfg->max_velocity > cfg->min_velocity
+					   ? (speed - cfg->min_velocity) / (cfg->max_velocity - cfg->min_velocity)
+					   : 0.0;
 
-		m->tau = glide / 1000.0;
+			m->tau = (cfg->glide_min_ms + fmax(0.0, fmin(1.0, f)) * (cfg->glide_max_ms - cfg->glide_min_ms)) / 1000.0;
+		}
 		m->vx = vx;
 		m->vy = vy;
+		m->reason = MO_COAST;
 		m->active = true;
 	}
 done:
@@ -100,7 +116,7 @@ done:
 double mo_current_speed(const struct momentum *m, const struct inertial_config *cfg)
 {
 	double sx = 0, sy = 0, oldest = 1e18, newest = -1e18;
-	int i;
+	int i, n = 0;
 
 	if (m->count == 0)
 		return 0;
@@ -113,8 +129,27 @@ double mo_current_speed(const struct momentum *m, const struct inertial_config *
 		sx += m->samples[idx].dx;
 		sy += m->samples[idx].dy;
 		oldest = m->samples[idx].t;
+		n++;
 	}
-	return hypot(sx, sy) / (fmax(newest - oldest, 30.0) / 1000.0);
+	return hypot(sx, sy) / (fmax(n > 1 ? (newest - oldest) * n / (n - 1) : 8.0, 30.0) / 1000.0);
+}
+
+const char *mo_reason_text(enum mo_reason r)
+{
+	switch (r) {
+	case MO_COAST: return "coasts";
+	case MO_OFF: return "turned off";
+	case MO_NO_STEPS: return "no recent scrolling";
+	case MO_PAUSED: return "fingers rested before lifting";
+	case MO_SLOW: return "under min_velocity";
+	}
+	return "";
+}
+
+void mo_stop(struct momentum *m)
+{
+	m->active = false;
+	m->vx = m->vy = 0;
 }
 
 void mo_cancel(struct momentum *m)
@@ -163,8 +198,9 @@ void mo_to_wheel(const struct inertial_config *cfg, double dx, double dy, double
 	 * up, which is negative on screen; horizontal is the other way round. The mouse's
 	 * own scroll settings are undone, since they are applied again on the way in. */
 	double per_px = 120.0 / (cfg->notch_px * mouse_sign * cfg->mouse_scroll_factor);
-	double wx = *rem_x + px_x * per_px;
-	double wy = *rem_y - px_y * per_px;
+	double dir = cfg->reverse ? -1.0 : 1.0;
+	double wx = *rem_x + dir * px_x * per_px;
+	double wy = *rem_y - dir * px_y * per_px;
 
 	*hx = (int)wx; /* truncates toward zero; the rest waits for the next step */
 	*hy = (int)wy;

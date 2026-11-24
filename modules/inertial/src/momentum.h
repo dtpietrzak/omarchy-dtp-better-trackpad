@@ -42,11 +42,18 @@ struct inertial_config {
 	 * (The touchpad factor scales the touchpad's raw units to pixels; the daemon applies it.) */
 	double touchpad_scroll_factor;
 	bool touchpad_natural;
+	/* yes: send the coast the opposite way. A switch for a desktop whose scroll direction
+	 * this program can't work out; the debugger shows which way it is sending. */
+	bool reverse;
 	double mouse_scroll_factor;
 	bool mouse_natural;
 };
 
 void inertial_config_defaults(struct inertial_config *cfg);
+
+/* Why the last lift did or did not coast. */
+enum mo_reason { MO_COAST, MO_OFF, MO_NO_STEPS, MO_PAUSED, MO_SLOW };
+const char *mo_reason_text(enum mo_reason r);
 
 #define MO_SAMPLES 64
 
@@ -54,6 +61,7 @@ struct momentum {
 	struct { double t, dx, dy; } samples[MO_SAMPLES];
 	int head, count;
 	double vx, vy; /* pixels per second, once the fingers have lifted */
+	enum mo_reason reason; /* why the last lift did or did not coast */
 	double last_speed; /* the release speed of the last lift, pixels per second, even when it did not coast */
 	double tau;    /* the time constant in seconds, chosen at the lift from the flick's speed */
 	bool active;
@@ -70,7 +78,12 @@ bool mo_lift(struct momentum *m, double t, const struct inertial_config *cfg);
 /* The fingers' speed right now, from the last few steps. Changes nothing. */
 double mo_current_speed(const struct momentum *m, const struct inertial_config *cfg);
 
-/* Anything else happened (a touch, a click, the pointer moved): stop now. */
+/* A touch, a click, the pointer moved: stop the coast now. Leaves the recent scroll steps
+ * alone, because the fingers lifting can touch the pad again a moment before the lift
+ * itself is reported, and that must not erase the speed they had. */
+void mo_stop(struct momentum *m);
+
+/* Forget everything, scroll steps included. */
 void mo_cancel(struct momentum *m);
 
 /* Advance dt seconds. Fills in how far the content should move in that time

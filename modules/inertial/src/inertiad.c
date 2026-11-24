@@ -248,6 +248,20 @@ static void note_lift(double speed, bool coasted, double lift_t)
 	st->last.speed = speed;
 	st->last.coasted = coasted;
 	st->last.peak = S.peak;
+	st->last.reason = mo_reason_text(S.mo.reason);
+	/* Raw scroll values are the plain ones (fingers moving down is positive), so the fingers went
+	 * up when vy is negative. With natural scrolling the page follows the fingers, which is wheel
+	 * up when the fingers went down; `reverse` flips the coast. */
+	{
+		double vy = coasted ? S.mo.vy : 0;
+		int fingers = vy > 0 ? -1 : vy < 0 ? 1 : 0;
+		int wheel = fingers == 0 ? 0 : (S.cfg.touchpad_natural ? -fingers : fingers);
+
+		if (S.cfg.mouse_natural)
+			wheel = -wheel;
+		st->last.finger_dir = fingers;
+		st->last.wheel_dir = S.cfg.reverse ? -wheel : wheel;
+	}
 	st->last.gap_ms = S.last_step_t > 0 ? lift_t - S.last_step_t : 0;
 	S.peak = 0;
 	st->last.tau_ms = coasted ? S.mo.tau * 1000.0 : 0;
@@ -324,11 +338,14 @@ static void stop_ticking(void)
 	timerfd_settime(S.tfd, 0, &off, NULL);
 }
 
+/* Stop a coast that is running. The scroll steps recorded so far are kept: lifting two
+ * fingers can touch the pad once more just before the lift is reported, and wiping the
+ * speed then is what made flicks start only some of the time. */
 static void cancel(const char *why)
 {
 	if (S.ticking && S.cfg.debug)
 		printf("coast cancelled: %s\n", why);
-	mo_cancel(&S.mo);
+	mo_stop(&S.mo);
 	if (S.ticking)
 		stop_ticking();
 }
@@ -414,7 +431,7 @@ static void handle_libinput(void)
 				} else {
 					note_lift(S.mo.last_speed, false, t);
 					if (S.cfg.debug)
-						printf("lift: %.0f px/s, no coast\n", S.mo.last_speed);
+						printf("lift: %.0f px/s, no coast (%s)\n", S.mo.last_speed, mo_reason_text(S.mo.reason));
 				}
 			} else {
 				if (S.ticking)
@@ -431,6 +448,21 @@ static void handle_libinput(void)
 					if (now_speed > S.peak)
 						S.peak = now_speed;
 				}
+			}
+			break;
+		}
+		case LIBINPUT_EVENT_DEVICE_ADDED: {
+			/* The values must be the plain ones whatever libinput defaults to for this pad:
+			 * the compositor applies natural scrolling itself, and the coast works out the
+			 * direction from that setting. */
+			struct libinput_device *dev = libinput_event_get_device(ev);
+
+			if (libinput_device_config_scroll_has_natural_scroll(dev)) {
+				int was = libinput_device_config_scroll_get_natural_scroll_enabled(dev);
+
+				libinput_device_config_scroll_set_natural_scroll_enabled(dev, 0);
+				printf("%s: natural scrolling was %s in libinput, now off here\n", libinput_device_get_name(dev),
+				       was ? "on" : "off");
 			}
 			break;
 		}

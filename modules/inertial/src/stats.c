@@ -38,14 +38,15 @@ int stats_json(char *buf, size_t size, const struct inertial_stats *s)
 		     "{\"at\":%lld,\"state\":\"%s\",\"fingerSpeed\":%.0f,\"eventsPerSecond\":%.0f,"
 		     "\"stepRaw\":%.1f,\"stepPx\":%.2f,\"peakSpeed\":%.0f,"
 		     "\"lifts\":%d,\"flicks\":%d,"
-		     "\"last\":{\"any\":%s,\"speed\":%.0f,\"peak\":%.0f,\"gapMs\":%.0f,\"coasted\":%s,\"tauMs\":%.0f,\"totalMs\":%.0f,\"distancePx\":%.0f},"
+		     "\"last\":{\"any\":%s,\"speed\":%.0f,\"peak\":%.0f,\"gapMs\":%.0f,\"reason\":\"%s\",\"wheelDir\":%d,\"fingerDir\":%d,\"coasted\":%s,\"tauMs\":%.0f,\"totalMs\":%.0f,\"distancePx\":%.0f},"
 		     "\"coast\":{\"speed\":%.0f,\"elapsedMs\":%.0f,\"distancePx\":%.0f,\"wheelUnits\":%ld},"
 		     "\"settings\":{\"enabled\":%s,\"minVelocity\":%.0f,\"maxVelocity\":%.0f,\"glideMinMs\":%.0f,"
 		     "\"glideMaxMs\":%.0f,\"gain\":%.2f,\"stopVelocity\":%.0f},"
 		     "\"device\":\"%s\",\"history\":[",
 		     s->at_ms, strcmp(s->state, "scrolling") == 0 || strcmp(s->state, "coasting") == 0 ? s->state : "idle",
 		     fin(s->finger_speed), fin(s->events_per_s), fin(s->step_raw), fin(s->step_px), fin(s->peak_speed), s->lifts,
-		     s->flicks, s->last.any ? "true" : "false", fin(s->last.speed), fin(s->last.peak), fin(s->last.gap_ms), s->last.coasted ? "true" : "false", fin(s->last.tau_ms), fin(s->last.total_ms),
+		     s->flicks, s->last.any ? "true" : "false", fin(s->last.speed), fin(s->last.peak), fin(s->last.gap_ms), s->last.reason ? s->last.reason : "",
+		     s->last.wheel_dir, s->last.finger_dir, s->last.coasted ? "true" : "false", fin(s->last.tau_ms), fin(s->last.total_ms),
 		     fin(s->last.distance_px), fin(s->coast.speed), fin(s->coast.elapsed_ms), fin(s->coast.distance_px),
 		     s->coast.wheel_units, s->cfg.enabled ? "true" : "false", fin(s->cfg.min_velocity),
 		     fin(s->cfg.max_velocity), fin(s->cfg.glide_min_ms), fin(s->cfg.glide_max_ms), fin(s->cfg.gain),
@@ -86,6 +87,9 @@ void stats_sample(struct inertial_stats *s)
 	s->last.speed = 2410;
 	s->last.peak = 2890;
 	s->last.gap_ms = 14;
+	s->last.reason = "coasts";
+	s->last.wheel_dir = 1;
+	s->last.finger_dir = -1;
 	s->last.coasted = true;
 	s->last.tau_ms = 1980;
 	s->last.total_ms = 8100;

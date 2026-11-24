@@ -28,7 +28,19 @@ In a terminal that shows the modules and lets you choose which to install. Or sa
 
 It is safe to run again: each module rebuilds, reinstalls and restarts, and keeps your settings. That is also how you update, or add a module later.
 
-Each module installs its own pieces with sudo (a small root daemon and a systemd service; see its README for exactly what), and gets its own command for turning it on and off and tuning it. Nothing runs that you did not choose.
+Each module installs its own pieces with sudo (a small root daemon and a systemd service; see its README for exactly what). Nothing runs that you did not choose.
+
+## One command
+
+```bash
+omarchy-dtp-better-trackpad                         # one line per installed module
+omarchy-dtp-better-trackpad inertial set gain 1.3   # tune inertial scrolling
+omarchy-dtp-better-trackpad inertial monitor
+omarchy-dtp-better-trackpad palm-rejection off
+omarchy-dtp-better-trackpad inertial --help         # a module's own commands
+```
+
+Everything after a module's name goes straight to that module's command, so there is one thing to remember. The modules' own commands (`omarchy-dtp-inertial`, `omarchy-dtp-palm-rejection`) still work and do exactly the same.
 
 ## Uninstall
 
@@ -43,7 +55,7 @@ The trackpad is back to stock as soon as a module's service stops.
 
 ## Coming from the separate projects
 
-`omarchy-dtp-palm-rejection` and `omarchy-dtp-inertial` were the first two modules here. The commands, settings files and services keep their names, so if you installed either one, running `./install.sh` from this repository updates it in place and keeps your settings.
+`omarchy-dtp-palm-rejection` and `omarchy-dtp-inertial` were the first two modules here. The commands, settings files and services keep their names, so if you installed either one, running `./install.sh` from this repository updates it in place, keeps your settings, and adds the `omarchy-dtp-better-trackpad` command.
 
 ## Development
 
@@ -58,11 +70,13 @@ A module is a folder in `modules/` with:
 
 | File | Purpose |
 | --- | --- |
-| `module.info` | `NAME`, `TITLE`, `DESCRIPTION`, `ORDER` (install order), `SERVICE` (its systemd unit; the module counts as installed when that unit is), `COMMAND` |
+| `module.info` | `NAME`, `TITLE`, `DESCRIPTION`, `ORDER` (install order), `SERVICE` (its systemd unit; the module counts as installed when that unit is), `COMMAND` (must be `omarchy-dtp-<name>`; `omarchy-dtp-better-trackpad <name> ...` runs it) |
 | `install.sh` | Build and install the module. Safe to run again. Takes no arguments. |
 | `uninstall.sh` | Remove it. Accepts `--keep-config`. |
 | `Makefile` | A `test` target, if it has tests. |
 | `README.md` | What it does, how it works, how to tune it. |
+
+Its command should answer `status` with the first line saying whether it is on, which is what `omarchy-dtp-better-trackpad` shows for it.
 
 The installer finds modules by looking for `module.info`, so nothing else needs to change. `tests/installer-test.sh` checks that every module follows this.
 

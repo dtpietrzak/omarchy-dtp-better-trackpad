@@ -7,6 +7,11 @@
 BT_ROOT="${BETTER_TRACKPAD_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BT_MODULES_DIR="${BETTER_TRACKPAD_MODULES_DIR:-$BT_ROOT/modules}"
 BT_SYSTEMD_DIR="${BETTER_TRACKPAD_SYSTEMD_DIR:-/etc/systemd/system}"
+BT_PREFIX="${BETTER_TRACKPAD_PREFIX:-/usr/local}"
+BT_CONF_DIR="${BETTER_TRACKPAD_CONF_DIR:-/etc/omarchy-dtp-better-trackpad}"
+BT_REGISTRY="$BT_CONF_DIR/modules"
+# Empty in tests, which write to a scratch folder instead of the system.
+BT_SUDO="${BETTER_TRACKPAD_SUDO-sudo}"
 
 bt_fail() {
   echo "${BT_PROGRAM:-better-trackpad}: $*" >&2
@@ -121,4 +126,38 @@ bt_pick() {
         ;;
     esac
   done
+}
+
+# ---- The omarchy-dtp-better-trackpad command and its list of installed modules --------
+
+# Remember that a module is installed, so the command can report on it.
+bt_register() {
+  local name=$1
+  $BT_SUDO install -d -m755 "$BT_CONF_DIR"
+  if ! grep -qx "$name" "$BT_REGISTRY" 2>/dev/null; then
+    echo "$name" | $BT_SUDO tee -a "$BT_REGISTRY" >/dev/null
+  fi
+}
+
+bt_unregister() {
+  local name=$1 tmp
+  [[ -f $BT_REGISTRY ]] || return 0
+  tmp=$(mktemp)
+  grep -vx "$name" "$BT_REGISTRY" >"$tmp" || true
+  $BT_SUDO install -m644 "$tmp" "$BT_REGISTRY"
+  rm -f "$tmp"
+}
+
+bt_install_command() {
+  $BT_SUDO install -Dm755 "$BT_ROOT/bin/omarchy-dtp-better-trackpad" "$BT_PREFIX/bin/omarchy-dtp-better-trackpad"
+  echo
+  echo "One command for all of them: omarchy-dtp-better-trackpad"
+}
+
+# With no modules left, the command and its list have nothing to do.
+bt_cleanup_command() {
+  if [[ ! -s $BT_REGISTRY ]]; then
+    $BT_SUDO rm -f "$BT_PREFIX/bin/omarchy-dtp-better-trackpad" "$BT_REGISTRY"
+    $BT_SUDO rmdir "$BT_CONF_DIR" 2>/dev/null || true
+  fi
 }

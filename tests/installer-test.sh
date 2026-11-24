@@ -8,7 +8,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export BETTER_TRACKPAD_MODULES_DIR="$tmp/modules"
 export BETTER_TRACKPAD_SYSTEMD_DIR="$tmp/systemd"
-mkdir -p "$tmp/systemd"
+export BETTER_TRACKPAD_PREFIX="$tmp/prefix"
+export BETTER_TRACKPAD_CONF_DIR="$tmp/etc"
+export BETTER_TRACKPAD_SUDO=
+mkdir -p "$tmp/systemd" "$tmp/prefix/bin"
 log="$tmp/log"
 : >"$log"
 failures=0
@@ -85,6 +88,40 @@ check "q chooses nothing" '[[ -z $(pick $'"'"'q\n'"'"') ]]'
 check "closing the input chooses nothing" '[[ -z $(pick "") ]]'
 check "a bad number is ignored" '[[ $(pick $'"'"'9 2\n\n'"'"' | tr "\n" " ") == "zeta beta " ]]'
 
+# The one command: installing records the module and installs it; uninstalling undoes that.
+reg="$tmp/etc/modules"
+rm -rf "$tmp/etc" "$tmp/prefix/bin/omarchy-dtp-better-trackpad"  # earlier installs registered everything
+: >"$log"
+run install.sh alpha >/dev/null
+check "installing registers the module" '[[ $(cat "$reg") == "alpha" ]]'
+check "and installs the omarchy-dtp-better-trackpad command" '[[ -x $tmp/prefix/bin/omarchy-dtp-better-trackpad ]]'
+run install.sh alpha zeta >/dev/null
+check "registering twice lists it once" '[[ $(sort "$reg" | tr "\n" " ") == "alpha zeta " ]]'
+
+# The command passes everything after a module's name to that module's own command.
+cat >"$tmp/prefix/bin/omarchy-dtp-alpha" <<'CMD'
+#!/usr/bin/env bash
+if [[ ${1:-} == status ]]; then echo "Alpha: on"; echo "more lines"; else echo "alpha got: $*"; fi
+CMD
+chmod +x "$tmp/prefix/bin/omarchy-dtp-alpha"
+export BETTER_TRACKPAD_REGISTRY="$reg"
+BT="$tmp/prefix/bin/omarchy-dtp-better-trackpad"
+export PATH="$tmp/prefix/bin:$PATH"
+out=$("$BT" alpha set gain 1.3)
+check "a module's command gets the rest of the line" '[[ $out == "alpha got: set gain 1.3" ]]'
+out=$("$BT" status)
+check "status shows each module's first status line" 'grep -q "^alpha .*Alpha: on" <<<"$out" && ! grep -q "more lines" <<<"$out"'
+check "status notices a module whose command is missing" 'grep -q "^zeta .*not found" <<<"$out"'
+check "list prints the installed modules" '[[ $("$BT" list | sort | tr "\n" " ") == "alpha zeta " ]]'
+check "an unknown module is an error" '! "$BT" nope >/dev/null 2>&1'
+check "a module name can't be a path" '! "$BT" ../bin/sh >/dev/null 2>&1'
+
+run uninstall.sh alpha >/dev/null
+check "uninstalling unregisters the module" '[[ $(cat "$reg") == "zeta" ]]'
+check "and keeps the command while another module is installed" '[[ -x $BT ]]'
+run uninstall.sh zeta >/dev/null
+check "removing the last module removes the command" '[[ ! -e $BT && ! -e $reg ]]'
+
 # A failing module stops the run and says which.
 cat >"$tmp/modules/alpha/install.sh" <<'FAIL'
 #!/usr/bin/env bash
@@ -117,6 +154,7 @@ for dir in "$ROOT"/modules/*/; do
   name=$(basename "$dir")
   check "$name has module.info, install.sh and uninstall.sh" '[[ -f $dir/module.info && -x $dir/install.sh && -x $dir/uninstall.sh ]]'
   check "$name's module.info names a service and a command" 'grep -q "^SERVICE=" "$dir/module.info" && grep -q "^COMMAND=" "$dir/module.info"'
+  check "$name's COMMAND is omarchy-dtp-$name, which the one command relies on" '[[ $(sed -n "s/^COMMAND=//p" "$dir/module.info") == "omarchy-dtp-$name" ]]'
   check "$name's service file exists" '[[ -f $dir/system/$(sed -n "s/^SERVICE=//p" "$dir/module.info") ]]'
 done
 

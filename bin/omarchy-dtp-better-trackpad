@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# One command for every installed trackpad module.
+#
+#   omarchy-dtp-better-trackpad                     status of each installed module
+#   omarchy-dtp-better-trackpad inertial set gain 1.3
+#   omarchy-dtp-better-trackpad palm-rejection off
+#
+# A module's own command is omarchy-dtp-<module>; this passes everything after the
+# module's name straight to it, so there is one thing to remember.
+
+set -euo pipefail
+
+REGISTRY="${BETTER_TRACKPAD_REGISTRY:-/etc/omarchy-dtp-better-trackpad/modules}"
+
+usage() {
+  cat <<EOF
+Usage: omarchy-dtp-better-trackpad [status]
+       omarchy-dtp-better-trackpad list
+       omarchy-dtp-better-trackpad <module> <command...>
+
+  status             One line for each installed module (the default)
+  list               The installed modules
+  <module> ...       Run that module's command, e.g.
+                       omarchy-dtp-better-trackpad inertial set glide_ms 500
+                       omarchy-dtp-better-trackpad palm-rejection off
+                       omarchy-dtp-better-trackpad inertial --help
+
+Installed modules: $(installed | tr '\n' ' ')
+Install or remove modules with install.sh and uninstall.sh in the repository.
+EOF
+}
+
+fail() {
+  echo "omarchy-dtp-better-trackpad: $*" >&2
+  exit 1
+}
+
+installed() {
+  [[ -r $REGISTRY ]] && grep -v -E '^[[:space:]]*(#|$)' "$REGISTRY" || true
+}
+
+command_for() {
+  echo "omarchy-dtp-$1"
+}
+
+case ${1:-status} in
+  -h | --help | help)
+    usage
+    ;;
+  list)
+    installed
+    ;;
+  status)
+    names=$(installed)
+    [[ -n $names ]] || fail "no modules are installed (run install.sh in the repository)"
+    for name in $names; do
+      cmd=$(command_for "$name")
+      if ! command -v "$cmd" >/dev/null; then
+        printf '%-16s %s\n' "$name" "not found ($cmd is missing; run install.sh again)"
+        continue
+      fi
+      printf '%-16s %s\n' "$name" "$("$cmd" status 2>/dev/null | head -n 1 || echo "no status")"
+    done
+    ;;
+  -*)
+    fail "unknown option: $1 (see --help)"
+    ;;
+  *)
+    name=$1
+    shift
+    [[ $name =~ ^[a-z][a-z0-9-]*$ ]] || fail "not a module name: $name"
+    cmd=$(command_for "$name")
+    command -v "$cmd" >/dev/null || fail "no module called $name is installed (installed: $(installed | tr '\n' ' '))"
+    exec "$cmd" "$@"
+    ;;
+esac

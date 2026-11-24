@@ -71,6 +71,12 @@ for name in "${selected[@]}"; do
     continue
   fi
   "$BT_MODULES_DIR/$name/uninstall.sh" "${keep[@]}" || bt_fail "$name failed to uninstall"
+  bt_unregister "$name"
 done
 echo
-$dry && echo "Nothing was changed." || echo "Removed."
+if $dry; then
+  echo "Nothing was changed."
+else
+  bt_cleanup_command
+  echo "Removed."
+fi

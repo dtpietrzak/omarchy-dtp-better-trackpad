@@ -82,7 +82,13 @@ for name in "${selected[@]}"; do
     continue
   fi
   "$BT_MODULES_DIR/$name/install.sh" || bt_fail "$name failed to install; the rest were not touched"
+  bt_register "$name"
 done
+
+# The one command for all of them.
+if ! $dry && [[ ${#selected[@]} -gt 0 ]]; then
+  bt_install_command
+fi
 
 echo
 if $dry; then

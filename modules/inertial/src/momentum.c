@@ -27,7 +27,7 @@ void inertial_config_defaults(struct inertial_config *cfg)
 		.settle_ms = 160,
 		.accel_points = 6,
 		.accel_in = { 2, 5, 10, 20, 30, 60 },
-		.accel_out = { 0.5, 2.5, 10, 20, 60, 120 },
+		.accel_out = { 0.5, 1.5, 5, 15, 30, 120 },
 		.accel_max = 200,
 		.accel_window_ms = 50,
 	};

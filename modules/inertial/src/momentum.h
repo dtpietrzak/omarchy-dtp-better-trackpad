@@ -11,6 +11,8 @@
  * the starting speed, and it dies away exponentially: the content keeps going
  * and settles, like a flick on a phone. */
 
+#define ACCEL_MAX_POINTS 16
+
 struct inertial_config {
 	bool enabled;
 	bool debug;
@@ -56,6 +58,16 @@ struct inertial_config {
 	 * of the room), they hold still this long, then make one tiny movement, so apps that
 	 * coast on their own see the scroll ending at rest and don't fling. */
 	double settle_ms;
+	/* Scroll acceleration, applied to the fingers themselves on the virtual touchpad: the
+	 * finger speed (px/s, as the touchpad scrolls without it) to the scrolling speed it
+	 * makes. In between points it is a straight line, from 0 up to the first point, and past
+	 * the last one it carries on along the last line. accel_max caps the scrolling speed
+	 * (0: no cap). No points: no acceleration. */
+	int accel_points;
+	double accel_in[ACCEL_MAX_POINTS], accel_out[ACCEL_MAX_POINTS];
+	double accel_max;
+	/* The finger speed is the average over this long. */
+	double accel_window_ms;
 };
 
 void inertial_config_defaults(struct inertial_config *cfg);
@@ -99,6 +111,12 @@ void mo_cancel(struct momentum *m);
  * (pixels). Returns false once the momentum has ended; the final step
  * may still carry a little distance. */
 bool mo_step(struct momentum *m, double dt, const struct inertial_config *cfg, double *dx, double *dy);
+
+/* The scrolling speed the acceleration curve makes of a finger speed, both px/s. */
+double accel_speed(const struct inertial_config *cfg, double finger);
+
+/* How much the fingers' movement is multiplied by at that finger speed. */
+double accel_gain(const struct inertial_config *cfg, double finger);
 
 /* A distance in pixels, as the touchpad would have scrolled it, to the
  * high-resolution mouse-wheel units that scroll the same distance, accumulating

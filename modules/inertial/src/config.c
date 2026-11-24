@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum kind { K_BOOL, K_DOUBLE, K_REPLACED };
+enum kind { K_BOOL, K_DOUBLE, K_REPLACED, K_CURVE };
 
 struct key {
 	const char *name;
@@ -39,7 +39,49 @@ static const struct key keys[] = {
 	{ "room_mm", K_DOUBLE, F(room_mm), 0, 5000 },
 	{ "lift_hold_ms", K_DOUBLE, F(lift_hold_ms), 0, 200 },
 	{ "settle_ms", K_DOUBLE, F(settle_ms), 0, 1000 },
+	{ "accel_curve", K_CURVE, 0, 0, 0 },
+	{ "accel_max", K_DOUBLE, F(accel_max), 0, 1e6 },
+	{ "accel_window_ms", K_DOUBLE, F(accel_window_ms), 8, 500 },
 };
+
+/* "2:0.5 5:2.5 10:10", finger speeds rising; "off" or nothing for no acceleration. */
+static int set_curve(struct inertial_config *cfg, const char *v)
+{
+	double in[ACCEL_MAX_POINTS], out[ACCEL_MAX_POINTS];
+	int n = 0;
+	const char *p = v;
+
+	if (!strcmp(v, "off") || !*v) {
+		cfg->accel_points = 0;
+		return 0;
+	}
+	while (*p) {
+		char *end;
+
+		while (*p == ' ' || *p == '\t' || *p == ',')
+			p++;
+		if (!*p)
+			break;
+		if (n == ACCEL_MAX_POINTS)
+			return -1;
+		errno = 0;
+		in[n] = strtod(p, &end);
+		if (errno || end == p || *end != ':' || !(in[n] > 0) || (n && in[n] <= in[n - 1]))
+			return -1;
+		p = end + 1;
+		out[n] = strtod(p, &end);
+		if (errno || end == p || !(out[n] >= 0) || (*end && *end != ' ' && *end != '\t' && *end != ','))
+			return -1;
+		p = end;
+		n++;
+	}
+	if (!n)
+		return -1;
+	cfg->accel_points = n;
+	memcpy(cfg->accel_in, in, sizeof(in[0]) * n);
+	memcpy(cfg->accel_out, out, sizeof(out[0]) * n);
+	return 0;
+}
 
 static char *trim(char *s)
 {
@@ -69,6 +111,8 @@ static int set_value(const struct key *k, struct inertial_config *cfg, const cha
 		return 0;
 	case K_REPLACED:
 		return -2;
+	case K_CURVE:
+		return set_curve(cfg, v);
 	case K_DOUBLE: {
 		double d;
 

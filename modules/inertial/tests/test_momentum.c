@@ -438,8 +438,44 @@ static void test_config(void)
 	fclose(err);
 }
 
+static void test_accel_curve(void)
+{
+	struct inertial_config cfg;
+	FILE *f;
+
+	inertial_config_defaults(&cfg);
+	/* The points themselves. */
+	CHECK(fabs(accel_speed(&cfg, 2) - 0.5) < 1e-9, "2 -> 0.5");
+	CHECK(fabs(accel_speed(&cfg, 5) - 2.5) < 1e-9, "5 -> 2.5");
+	CHECK(fabs(accel_speed(&cfg, 10) - 10) < 1e-9, "10 -> 10");
+	CHECK(fabs(accel_speed(&cfg, 20) - 20) < 1e-9, "20 -> 20");
+	CHECK(fabs(accel_speed(&cfg, 30) - 60) < 1e-9, "30 -> 60");
+	CHECK(fabs(accel_speed(&cfg, 60) - 120) < 1e-9, "60 -> 120");
+	/* In between, before the first point, past the last, and the cap. */
+	CHECK(fabs(accel_speed(&cfg, 25) - 40) < 1e-9, "25 -> 40, halfway");
+	CHECK(fabs(accel_speed(&cfg, 1) - 0.25) < 1e-9, "1 -> 0.25, on the line from 0");
+	CHECK(fabs(accel_speed(&cfg, 80) - 160) < 1e-9, "80 -> 160, along the last line");
+	CHECK(fabs(accel_speed(&cfg, 500) - 200) < 1e-9, "capped at 200");
+	CHECK(fabs(accel_gain(&cfg, 0) - 0.25) < 1e-9, "gain at rest is the first line's");
+	CHECK(fabs(accel_gain(&cfg, 30) - 2) < 1e-9, "gain at 30 is 2");
+
+	f = fmemopen((char[]){ "accel_curve = 1:1, 4:8\naccel_max = 0\n" }, 40, "r");
+	CHECK(inertial_config_parse(f, &cfg, stderr) == 0, "a curve parses");
+	fclose(f);
+	CHECK(cfg.accel_points == 2 && fabs(accel_speed(&cfg, 10) - (8 + 6 * 7.0 / 3)) < 1e-9, "the parsed curve is used, uncapped");
+	f = fmemopen((char[]){ "accel_curve = 5:1 2:3\n" }, 21, "r");
+	CHECK(inertial_config_parse(f, &cfg, fopen("/dev/null", "w")) == 1, "finger speeds must rise");
+	fclose(f);
+	CHECK(cfg.accel_points == 2, "a bad curve keeps the old one");
+	f = fmemopen((char[]){ "accel_curve = off\n" }, 18, "r");
+	inertial_config_parse(f, &cfg, stderr);
+	fclose(f);
+	CHECK(cfg.accel_points == 0 && accel_gain(&cfg, 30) == 1.0, "off turns it off");
+}
+
 int main(void)
 {
+	test_accel_curve();
 	test_flick_coasts_and_stops();
 	test_time_constant_grows_linearly_with_flick_speed();
 	test_the_coast_follows_its_time_constant();

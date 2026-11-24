@@ -28,7 +28,8 @@ ShellRoot {
     readonly property color good: "#22c55e"
     readonly property color accent: !fresh ? "#f87171" : coasting ? good : scrolling ? "#38bdf8" : dim
 
-    function fmt(n) { return Math.round(n).toLocaleString(Qt.locale("en_US"), "f", 0) }
+    // Small numbers keep a decimal: the slow end of the acceleration curve is under 10 px/s.
+    function fmt(n) { return Math.abs(n) < 10 && n !== Math.round(n) ? n.toFixed(1) : Math.round(n).toLocaleString(Qt.locale("en_US"), "f", 0) }
     function secs(ms) { return (ms / 1000).toFixed(1) + " s" }
     function ms(n) { return Math.round(n) + " ms" }
     // Where a release speed lands between the gentlest and the hardest flick, 0 to 1.
@@ -157,6 +158,12 @@ ShellRoot {
                     }
                     Text { y: 24; text: "min " + (root.s ? root.fmt(root.s.settings.minVelocity) : ""); color: root.dim; font.family: root.mono; font.pixelSize: 9 }
                     Text { y: 24; anchors.right: parent.right; text: "max " + (root.s ? root.fmt(root.s.settings.maxVelocity) : ""); color: root.dim; font.family: root.mono; font.pixelSize: 9 }
+                }
+                Line {
+                    visible: root.fresh
+                    label: "scroll"
+                    // What the acceleration curve makes of the finger speed above.
+                    value: root.s ? root.fmt(root.s.scrollSpeed) + " px/s" + (root.s.fingerSpeed > 0 ? "  ·  ×" + (root.s.scrollSpeed / root.s.fingerSpeed).toFixed(2) : "") : ""
                 }
                 Line {
                     visible: root.fresh

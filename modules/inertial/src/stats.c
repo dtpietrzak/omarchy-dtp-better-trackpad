@@ -35,16 +35,16 @@ int stats_json(char *buf, size_t size, const struct inertial_stats *s)
 
 	json_string(device, sizeof(device), s->device);
 	n = snprintf(buf, size,
-		     "{\"at\":%lld,\"state\":\"%s\",\"fingerSpeed\":%.0f,\"eventsPerSecond\":%.0f,"
+		     "{\"at\":%lld,\"state\":\"%s\",\"fingerSpeed\":%.1f,\"scrollSpeed\":%.1f,\"eventsPerSecond\":%.0f,"
 		     "\"stepRaw\":%.1f,\"stepPx\":%.2f,\"peakSpeed\":%.0f,"
 		     "\"lifts\":%d,\"flicks\":%d,"
 		     "\"last\":{\"any\":%s,\"speed\":%.0f,\"peak\":%.0f,\"gapMs\":%.0f,\"durationMs\":%.0f,\"steps\":%d,\"scrolledPx\":%.0f,\"avgSpeed\":%.0f,\"reason\":\"%s\",\"wheelDir\":%d,\"fingerDir\":%d,\"coasted\":%s,\"tauMs\":%.0f,\"totalMs\":%.0f,\"distancePx\":%.0f},"
 		     "\"current\":{\"durationMs\":%.0f,\"steps\":%d,\"scrolledPx\":%.0f},\"coast\":{\"speed\":%.0f,\"elapsedMs\":%.0f,\"distancePx\":%.0f,\"fingerMm\":%ld},"
-		     "\"settings\":{\"enabled\":%s,\"minVelocity\":%.0f,\"maxVelocity\":%.0f,\"glideMinMs\":%.0f,"
+		     "\"settings\":{\"enabled\":%s,\"minVelocity\":%.1f,\"maxVelocity\":%.0f,\"glideMinMs\":%.0f,"
 		     "\"glideMaxMs\":%.0f,\"gain\":%.2f,\"stopVelocity\":%.0f},"
 		     "\"device\":\"%s\",\"history\":[",
 		     s->at_ms, strcmp(s->state, "scrolling") == 0 || strcmp(s->state, "coasting") == 0 ? s->state : "idle",
-		     fin(s->finger_speed), fin(s->events_per_s), fin(s->step_raw), fin(s->step_px), fin(s->peak_speed), s->lifts,
+		     fin(s->finger_speed), fin(s->scroll_speed), fin(s->events_per_s), fin(s->step_raw), fin(s->step_px), fin(s->peak_speed), s->lifts,
 		     s->flicks, s->last.any ? "true" : "false", fin(s->last.speed), fin(s->last.peak), fin(s->last.gap_ms), fin(s->last.duration_ms), s->last.steps,
 		     fin(s->last.scrolled_px), fin(s->last.avg_speed), s->last.reason ? s->last.reason : "",
 		     s->last.wheel_dir, s->last.finger_dir, s->last.coasted ? "true" : "false", fin(s->last.tau_ms), fin(s->last.total_ms),

@@ -14,7 +14,8 @@
 struct inertial_stats {
 	long long at_ms;      /* wall-clock time of this snapshot, so the overlay can tell it has gone stale */
 	const char *state;    /* "idle", "scrolling" or "coasting" */
-	double finger_speed;  /* the fingers' speed right now, px/s, while scrolling */
+	double finger_speed;  /* the fingers' own speed right now, px/s, while scrolling (before acceleration) */
+	double scroll_speed;  /* the scrolling speed the acceleration makes of it, px/s */
 	double events_per_s;  /* touchpad scroll events a second, over the last second */
 	double step_raw;      /* the last scroll step as libinput gave it, before the touchpad scroll factor */
 	double step_px;       /* ... and in pixels, after it */

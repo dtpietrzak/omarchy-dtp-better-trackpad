@@ -136,6 +136,17 @@ static struct {
 	int size_tid[MAX_SLOTS];
 	int size_max[MAX_SLOTS];
 
+	/* Scroll acceleration: while two fingers are down, the virtual touchpad shows them
+	 * displaced by this offset, which grows by how much faster (or slower) they are made. */
+	double off_x, off_y;
+	bool a_have;
+	double a_cx, a_cy;
+	int a_ids[2];
+	struct { double t, dx, dy; } a_ring[64];
+	int a_head, a_count;
+	double a_in, a_out; /* the finger speed and the scrolling speed it made, px/s */
+	double a_seen;
+
 	/* How far the fingers move for a pixel of scrolling, measured from each scroll. */
 	double mm_per_px;
 	bool mm_measured;
@@ -244,6 +255,88 @@ static int real_contacts(void)
 	return n;
 }
 
+static int clamp_x(double v)
+{
+	return (int)lround(fmax(S.min_x, fmin(S.max_x, v)));
+}
+
+static int clamp_y(double v)
+{
+	return (int)lround(fmax(S.min_y, fmin(S.max_y, v)));
+}
+
+/* The centroid of the real touchpad's contacts, if it has exactly two. */
+static bool real_centroid(double *cx, double *cy, int ids[2])
+{
+	int n = 0;
+
+	*cx = *cy = 0;
+	for (int s = 0; s < S.nslots; s++) {
+		int tid = libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID);
+
+		/* Palms tagged by palm rejection don't count: libinput ignores them too. */
+		if (tid < 0 || (libevdev_has_event_code(S.up, EV_ABS, ABS_MT_TOOL_TYPE) &&
+				 libevdev_get_slot_value(S.up, s, ABS_MT_TOOL_TYPE) == MT_TOOL_PALM))
+			continue;
+		if (n < 2)
+			ids[n] = tid;
+		*cx += libevdev_get_slot_value(S.up, s, ABS_MT_POSITION_X);
+		*cy += libevdev_get_slot_value(S.up, s, ABS_MT_POSITION_Y);
+		n++;
+	}
+	if (n != 2)
+		return false;
+	*cx /= 2;
+	*cy /= 2;
+	return true;
+}
+
+/* Two fingers moved: speed them up or slow them down by the acceleration curve, by moving the
+ * offset the virtual touchpad shows them at. The speed is the average over accel_window_ms. */
+static void accel_update(void)
+{
+	double cx, cy, t = now_ms();
+	int ids[2];
+	bool two = real_centroid(&cx, &cy, ids);
+
+	if (S.cfg.accel_points > 0 && two && S.a_have && ids[0] == S.a_ids[0] && ids[1] == S.a_ids[1]) {
+		double dx = (cx - S.a_cx) / S.res_x, dy = (cy - S.a_cy) / S.res_y, sx = 0, sy = 0, oldest = t, span, g;
+		int n = 0;
+
+		S.a_ring[S.a_head].t = t;
+		S.a_ring[S.a_head].dx = dx;
+		S.a_ring[S.a_head].dy = dy;
+		S.a_head = (S.a_head + 1) % 64;
+		if (S.a_count < 64)
+			S.a_count++;
+		for (int i = 0; i < S.a_count; i++) {
+			int k = (S.a_head - 1 - i + 64) % 64;
+
+			if (t - S.a_ring[k].t > S.cfg.accel_window_ms)
+				break;
+			sx += S.a_ring[k].dx;
+			sy += S.a_ring[k].dy;
+			oldest = S.a_ring[k].t;
+			n++;
+		}
+		/* n frames cover n intervals; never less than two frames' worth. */
+		span = fmax(n > 1 ? (t - oldest) * n / (n - 1) : TICK_MS, 2 * TICK_MS) / 1000.0;
+		S.a_in = hypot(sx, sy) / span / S.mm_per_px;
+		g = accel_gain(&S.cfg, S.a_in);
+		S.a_out = S.a_in * g;
+		S.a_seen = t;
+		S.off_x += dx * (g - 1) * S.res_x;
+		S.off_y += dy * (g - 1) * S.res_y;
+	} else if (!two) {
+		S.a_count = 0;
+	}
+	S.a_have = two;
+	S.a_cx = cx;
+	S.a_cy = cy;
+	S.a_ids[0] = ids[0];
+	S.a_ids[1] = ids[1];
+}
+
 /* Keep each real contact's biggest size; true when one is shrinking away, about to lift. */
 static bool track_lifting(void)
 {
@@ -298,6 +391,10 @@ static void resync(void)
 			if (c == ABS_MT_TRACKING_ID || !libevdev_has_event_code(S.up, EV_ABS, c))
 				continue;
 			v = libevdev_get_slot_value(S.up, s, c);
+			if (c == ABS_MT_POSITION_X)
+				v = clamp_x(v + S.off_x);
+			else if (c == ABS_MT_POSITION_Y)
+				v = clamp_y(v + S.off_y);
 			if (v != mt(s, c)) {
 				out_slot(s);
 				out_ev(EV_ABS, c, v);
@@ -310,10 +407,17 @@ static void resync(void)
 		if (!libevdev_has_event_code(S.up, EV_ABS, c))
 			continue;
 		v = libevdev_get_event_value(S.up, EV_ABS, c);
+		if (c == ABS_X)
+			v = clamp_x(v + S.off_x);
+		else if (c == ABS_Y)
+			v = clamp_y(v + S.off_y);
 		if (v != S.o_abs[c])
 			out_ev(EV_ABS, c, v);
 	}
 	out_frame();
+	if (real_contacts() == 0 && out_contacts() == 0)
+		S.off_x = S.off_y = 0;
+	S.a_have = false;
 }
 
 /* The centroid of the two contacts the virtual touchpad shows, if it shows exactly two. */
@@ -345,10 +449,34 @@ static void forward_frame(void)
 	int ids0[2], ids1[2];
 	bool two0 = centroid(&cx0, &cy0, ids0), two1;
 
-	for (int i = 0; i < S.nfb; i++)
-		if (S.fb[i].type != EV_SYN)
-			out_ev(S.fb[i].type, S.fb[i].code, S.fb[i].value);
+	accel_update();
+	for (int i = 0; i < S.nfb; i++) {
+		const struct input_event *e = &S.fb[i];
+
+		if (e->type == EV_SYN)
+			continue;
+		/* Positions are written below, from the real ones plus the offset. */
+		if (e->type == EV_ABS && (e->code == ABS_MT_POSITION_X || e->code == ABS_MT_POSITION_Y ||
+					  e->code == ABS_X || e->code == ABS_Y))
+			continue;
+		out_ev(e->type, e->code, e->value);
+	}
+	for (int s = 0; s < S.nslots; s++) {
+		if (libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID) < 0)
+			continue;
+		out_slot(s);
+		out_ev(EV_ABS, ABS_MT_POSITION_X, clamp_x(libevdev_get_slot_value(S.up, s, ABS_MT_POSITION_X) + S.off_x));
+		out_ev(EV_ABS, ABS_MT_POSITION_Y, clamp_y(libevdev_get_slot_value(S.up, s, ABS_MT_POSITION_Y) + S.off_y));
+	}
+	if (libevdev_has_event_code(S.up, EV_ABS, ABS_X)) {
+		out_ev(EV_ABS, ABS_X, clamp_x(libevdev_get_event_value(S.up, EV_ABS, ABS_X) + S.off_x));
+		out_ev(EV_ABS, ABS_Y, clamp_y(libevdev_get_event_value(S.up, EV_ABS, ABS_Y) + S.off_y));
+	}
+	out_slot(libevdev_get_current_slot(S.up));
 	out_ev(EV_SYN, SYN_REPORT, 0);
+	/* Nothing touching: the next touch starts where it really is. */
+	if (real_contacts() == 0)
+		S.off_x = S.off_y = 0;
 	two1 = centroid(&cx1, &cy1, ids1);
 	if (two0 && two1 && ids0[0] == ids1[0] && ids0[1] == ids1[1] && S.scroll_active)
 		S.g_mm += hypot((cx1 - cx0) / S.res_x, (cy1 - cy0) / S.res_y);
@@ -542,7 +670,9 @@ static void write_stats(bool force)
 	st.at_ms = wall.tv_sec * 1000LL + wall.tv_nsec / 1000000;
 	st.cfg = S.cfg;
 	st.state = S.ticking ? "coasting" : (t - S.last_scroll_ms < 200.0 ? "scrolling" : "idle");
-	st.finger_speed = !S.ticking && t - S.last_scroll_ms < 200.0 ? mo_current_speed(&S.mo, &S.cfg) : 0;
+	/* The fingers' own speed, before the acceleration, and the scrolling it makes. */
+	st.finger_speed = !S.ticking && t - S.a_seen < 200.0 ? S.a_in : 0;
+	st.scroll_speed = !S.ticking && t - S.a_seen < 200.0 ? S.a_out : 0;
 	st.events_per_s = events_per_second(t);
 	st.step_raw = S.step_raw;
 	st.step_px = S.step_px;

@@ -25,6 +25,11 @@ void inertial_config_defaults(struct inertial_config *cfg)
 		.room_mm = 1000,
 		.lift_hold_ms = 60,
 		.settle_ms = 160,
+		.accel_points = 6,
+		.accel_in = { 2, 5, 10, 20, 30, 60 },
+		.accel_out = { 0.5, 2.5, 10, 20, 60, 120 },
+		.accel_max = 200,
+		.accel_window_ms = 50,
 	};
 }
 
@@ -185,6 +190,41 @@ bool mo_step(struct momentum *m, double dt, const struct inertial_config *cfg, d
 		return false;
 	}
 	return true;
+}
+
+double accel_speed(const struct inertial_config *cfg, double v)
+{
+	int n = cfg->accel_points;
+	double px = 0, py = 0, out, slope;
+
+	if (n <= 0)
+		return v;
+	if (v < 0)
+		v = 0;
+	for (int i = 0; i < n; i++) {
+		if (v <= cfg->accel_in[i]) {
+			out = py + (v - px) * (cfg->accel_out[i] - py) / (cfg->accel_in[i] - px);
+			goto cap;
+		}
+		px = cfg->accel_in[i];
+		py = cfg->accel_out[i];
+	}
+	slope = n >= 2 ? (cfg->accel_out[n - 1] - cfg->accel_out[n - 2]) / (cfg->accel_in[n - 1] - cfg->accel_in[n - 2])
+		       : cfg->accel_out[0] / cfg->accel_in[0];
+	out = py + (v - px) * slope;
+cap:
+	if (cfg->accel_max > 0 && out > cfg->accel_max)
+		out = cfg->accel_max;
+	return out > 0 ? out : 0;
+}
+
+double accel_gain(const struct inertial_config *cfg, double v)
+{
+	if (cfg->accel_points <= 0)
+		return 1.0;
+	if (v < 1e-6) /* the slope of the first line, which starts at 0 */
+		return cfg->accel_out[0] / cfg->accel_in[0];
+	return accel_speed(cfg, v) / v;
 }
 
 void mo_to_wheel(const struct inertial_config *cfg, double dx, double dy, double *rem_x, double *rem_y, int *hx,

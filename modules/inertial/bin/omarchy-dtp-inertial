@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Turn touchpad momentum on or off, tune it, and watch what it does.
+# Changes go into the settings file, which the daemon reloads on save.
+
+set -euo pipefail
+
+CONF="${OMARCHY_DTP_INERTIAL_CONF:-/etc/omarchy-dtp-inertial/inertial.conf}"
+DAEMON="${OMARCHY_DTP_INERTIAL_DAEMON:-/usr/local/bin/omarchy-dtp-inertiad}"
+HYPRCTL="${OMARCHY_DTP_INERTIAL_HYPRCTL:-hyprctl}"
+SERVICE=omarchy-dtp-inertial.service
+
+usage() {
+  cat <<EOF
+Usage: omarchy-dtp-inertial <command>
+
+  on                 Turn momentum on
+  off                Turn it off; scrolling stops the instant your fingers lift
+  toggle             Switch between on and off
+  status             Show whether it is on and the daemon's recent log
+  monitor            Show each flick and its coast live (Ctrl-C stops)
+  simulate [px/s]    Show a flick's whole coast with the current settings,
+                     without touching anything (default 1200 px/s)
+  set <key> <value>  Change a setting, e.g. set glide_ms 500
+  config             Print the current settings
+  sync               Copy your Hyprland scroll settings into the settings file
+  devices            List the touchpads it would follow (asks for sudo)
+
+The feel is two settings: glide_ms (how long it coasts) and gain (how far).
+Settings: $CONF
+EOF
+}
+
+fail() {
+  echo "omarchy-dtp-inertial: $*" >&2
+  exit 1
+}
+
+need_conf() {
+  [[ -f $CONF ]] || fail "$CONF is missing; run install.sh first"
+}
+
+get_value() {
+  sed -n -E "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*[^[:space:]])?[[:space:]]*$/\1/p" "$CONF" | tail -n 1
+}
+
+set_value() {
+  local key=$1 value=$2 tmp
+  need_conf
+  [[ -w $CONF ]] || fail "cannot write $CONF; add yourself to the wheel group or use sudo"
+  [[ $key =~ ^[a-z_]+$ ]] || fail "bad setting name: $key"
+  [[ $value != *$'\n'* ]] || fail "value must be one line"
+
+  tmp=$(mktemp)
+  if grep -q -E "^[[:space:]]*$key[[:space:]]*=" "$CONF"; then
+    KEY=$key VALUE=$value awk '
+      BEGIN { key = ENVIRON["KEY"]; value = ENVIRON["VALUE"] }
+      $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { print key " = " value; next }
+      { print }
+    ' "$CONF" >"$tmp"
+  else
+    cat "$CONF" >"$tmp"
+    printf '%s = %s\n' "$key" "$value" >>"$tmp"
+  fi
+
+  if [[ -x $DAEMON ]] && ! "$DAEMON" --check-config "$tmp" >&2; then
+    rm -f "$tmp"
+    fail "not saved: $key = $value"
+  fi
+  # Write in place so the file keeps its owner and mode.
+  cat "$tmp" >"$CONF"
+  rm -f "$tmp"
+}
+
+service_running() {
+  systemctl is-active --quiet "$SERVICE" 2>/dev/null
+}
+
+warn_if_stopped() {
+  if ! service_running; then
+    echo "The daemon is not running, so this takes effect once it starts:" >&2
+    echo "  sudo systemctl enable --now $SERVICE" >&2
+  fi
+}
+
+# One Hyprland option's value, from `hyprctl -j getoption`.
+hypr_option() {
+  "$HYPRCTL" -j getoption "$1" 2>/dev/null | sed -n -E 's/.*"(bool|float|int)": *([^,} ]+).*/\2/p' | head -n 1
+}
+
+yesno() {
+  case $1 in true | 1) echo yes ;; *) echo no ;; esac
+}
+
+cmd=${1:-}
+case $cmd in
+  on | off)
+    [[ $# -eq 1 ]] || fail "$cmd takes no arguments"
+    set_value enabled "$([[ $cmd == on ]] && echo yes || echo no)"
+    echo "Momentum $cmd."
+    warn_if_stopped
+    ;;
+  toggle)
+    need_conf
+    if [[ $(get_value enabled) == no ]]; then exec "$0" on; else exec "$0" off; fi
+    ;;
+  status)
+    need_conf
+    if [[ $(get_value enabled) == no ]]; then echo "Momentum: off"; else echo "Momentum: on"; fi
+    if service_running; then echo "Daemon: running"; else echo "Daemon: not running"; fi
+    echo
+    journalctl -u "$SERVICE" -n 8 -o cat --no-pager 2>/dev/null || true
+    ;;
+  monitor)
+    need_conf
+    service_running || fail "the daemon is not running (sudo systemctl start $SERVICE)"
+    old_debug=$(get_value debug)
+    set_value debug yes
+    trap 'set_value debug "${old_debug:-no}"; echo' EXIT
+    trap 'exit 0' INT TERM
+    echo "Scroll with two fingers and lift. Each flick prints its speed and how far it coasted."
+    echo "Speeds are in pixels per second: min_velocity is $(get_value min_velocity), max_velocity $(get_value max_velocity)."
+    echo
+    journalctl -u "$SERVICE" -f -n 0 -o cat
+    ;;
+  simulate)
+    [[ -x $DAEMON ]] || fail "$DAEMON is missing; run install.sh first"
+    "$DAEMON" --config "$CONF" --simulate "${2:-1200}"
+    ;;
+  set)
+    [[ $# -eq 3 ]] || fail "usage: set <key> <value>"
+    set_value "$2" "$3"
+    echo "$2 = $3"
+    ;;
+  config)
+    need_conf
+    grep -v -E '^[[:space:]]*(#|$)' "$CONF"
+    ;;
+  sync)
+    need_conf
+    command -v "$HYPRCTL" >/dev/null || fail "hyprctl not found; run this inside your Hyprland session"
+    tn=$(hypr_option input:touchpad:natural_scroll)
+    ts=$(hypr_option input:touchpad:scroll_factor)
+    mn=$(hypr_option input:natural_scroll)
+    ms=$(hypr_option input:scroll_factor)
+    [[ -n $tn && -n $ts && -n $mn && -n $ms ]] || fail "could not read the scroll options from Hyprland"
+    set_value touchpad_natural "$(yesno "$tn")"
+    set_value touchpad_scroll_factor "$ts"
+    set_value mouse_natural "$(yesno "$mn")"
+    set_value mouse_scroll_factor "$ms"
+    echo "touchpad: natural $(yesno "$tn"), scroll factor $ts"
+    echo "mouse:    natural $(yesno "$mn"), scroll factor $ms"
+    ;;
+  devices)
+    sudo "$DAEMON" --list
+    ;;
+  -h | --help | help)
+    usage
+    ;;
+  "")
+    usage
+    exit 1
+    ;;
+  *)
+    fail "unknown command: $cmd (see --help)"
+    ;;
+esac

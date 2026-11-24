@@ -51,7 +51,11 @@
 #define PALM_SUFFIX " (palm rejection)"
 #define TICK_NS 8000000L /* 125 frames a second */
 #define TICK_MS 8.0
-#define SCAN_EVERY_MS 3000.0
+/* Looking for touchpads means opening every input device, which can stall the daemon for
+ * tens of milliseconds, and a stall shows as the pointer freezing and lurching. So it only
+ * looks when a device appears, a moment later so udev has set it up, or while it has none. */
+#define SCAN_DELAY_MS 300.0
+#define SCAN_IDLE_MS 500.0
 /* After losing the palm-rejection touchpad (it restarts when its settings change), wait this
  * long for it to come back before taking the real touchpad, which it needs to grab. */
 #define PALM_WAIT_MS 6000.0
@@ -1081,10 +1085,9 @@ static void process_frame(void)
 
 	switch (S.vs) {
 	case V_PASS:
-		/* See libinput's view of everything before this frame. */
-		handle_libinput();
-		if (S.cfg.enabled && S.scroll_active && S.li_dev && out_contacts() == 2 && (real < 2 || lifting) &&
-		    !S.o_key[BTN_LEFT]) {
+		if (S.cfg.enabled && S.li_dev && out_contacts() == 2 && (real < 2 || lifting) && !S.o_key[BTN_LEFT] &&
+		    /* libinput's view of everything before this frame: was it scrolling? */
+		    (handle_libinput(), S.scroll_active)) {
 			/* The end of a two-finger scroll: hold the lift back. */
 			S.vs = V_HOLD;
 			S.hold_since = now_ms();
@@ -1240,7 +1243,8 @@ int main(int argc, char **argv)
 	sigset_t mask;
 	int sfd, ifd = -1, opt;
 	char conf_dir[256], conf_name[128];
-	double last_scan = 0;
+	double last_scan = 0, scan_at = 0;
+	int dev_wd = -1;
 
 	S.conf_path = CONF_DEFAULT;
 	S.stats_path = getenv("OMARCHY_DTP_INERTIAL_STATS") ? getenv("OMARCHY_DTP_INERTIAL_STATS") : STATS_DEFAULT_PATH;
@@ -1327,6 +1331,8 @@ int main(int argc, char **argv)
 		ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 		if (ifd >= 0)
 			inotify_add_watch(ifd, conf_dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+		if (ifd >= 0)
+			dev_wd = inotify_add_watch(ifd, "/dev/input", IN_CREATE | IN_ATTRIB);
 	}
 
 	printf("omarchy-dtp-inertiad started (%s)\n", S.cfg.enabled ? "on" : "off");
@@ -1336,8 +1342,11 @@ int main(int argc, char **argv)
 	for (;;) {
 		struct pollfd pfd[5];
 		int n = 0, li_idx, t_idx, s_idx, i_idx, u_idx = -1;
-		double until = SCAN_EVERY_MS - (now_ms() - last_scan);
+		double until = 60000.0;
 		int timeout;
+
+		if (scan_at > 0)
+			until = fmin(until, scan_at - now_ms());
 
 		if (S.vs == V_HOLD)
 			until = fmin(until, S.hold_since + S.cfg.lift_hold_ms - now_ms());
@@ -1346,7 +1355,7 @@ int main(int argc, char **argv)
 		if (S.cfg.overlay)
 			until = fmin(until, 100);
 		if (!S.up)
-			until = fmin(until, 500.0 - (now_ms() - last_scan));
+			until = fmin(until, SCAN_IDLE_MS - (now_ms() - last_scan));
 		timeout = until < 0 ? 0 : (int)until + 1;
 
 		li_idx = n;
@@ -1382,8 +1391,13 @@ int main(int argc, char **argv)
 			for (char *p = buf; len > 0 && p < buf + len;) {
 				struct inotify_event *ie = (struct inotify_event *)p;
 
-				if (ie->len && !strcmp(ie->name, conf_name) && load_config(true))
+				if (ie->wd == dev_wd) {
+					/* A new input device; palm rejection's touchpad, perhaps. */
+					if (ie->len && !strncmp(ie->name, "event", 5) && (!S.up || !S.up_palm) && scan_at == 0)
+						scan_at = now_ms() + SCAN_DELAY_MS;
+				} else if (ie->len && !strcmp(ie->name, conf_name) && load_config(true)) {
 					goto out;
+				}
 				p += sizeof(*ie) + ie->len;
 			}
 		}
@@ -1402,9 +1416,11 @@ int main(int argc, char **argv)
 			resync();
 		}
 		attach_libinput();
-		if (now_ms() - last_scan >= (S.up ? SCAN_EVERY_MS : 500.0)) {
+		if ((scan_at > 0 && now_ms() >= scan_at) || (!S.up && now_ms() - last_scan >= SCAN_IDLE_MS)) {
 			scan();
 			last_scan = now_ms();
+			/* Still on the real touchpad while palm rejection's is there: it was busy, try again. */
+			scan_at = S.up && !S.up_palm && S.palm_seen_at > last_scan - 1 ? now_ms() + 1000.0 : 0;
 		}
 		write_stats(false);
 	}

@@ -456,11 +456,14 @@ static void test_accel_curve(void)
 	CHECK(fabs(accel_speed(&cfg, 80) - 80) < 1e-9, "80 -> 80");
 	CHECK(fabs(accel_speed(&cfg, 100) - 150) < 1e-9, "100 -> 150");
 	CHECK(fabs(accel_speed(&cfg, 120) - 200) < 1e-9, "120 -> 200");
+	CHECK(fabs(accel_speed(&cfg, 150) - 300) < 1e-9, "150 -> 300");
+	CHECK(fabs(accel_speed(&cfg, 200) - 400) < 1e-9, "200 -> 400");
+	CHECK(fabs(accel_speed(&cfg, 225) - 450) < 1e-9, "225 -> 450, along the last line");
 	/* In between, before the first point, past the last, and the cap. */
 	CHECK(fabs(accel_speed(&cfg, 25) - 7.5) < 1e-9, "25 -> 7.5, halfway");
 	CHECK(fabs(accel_speed(&cfg, 0.5) - 0.05) < 1e-9, "0.5 -> 0.05, on the line from 0");
 	CHECK(fabs(accel_speed(&cfg, 110) - 175) < 1e-9, "110 -> 175, between the last two");
-	CHECK(fabs(accel_speed(&cfg, 500) - 200) < 1e-9, "capped at 200");
+	CHECK(fabs(accel_speed(&cfg, 500) - 500) < 1e-9, "capped at 500");
 	CHECK(fabs(accel_gain(&cfg, 0) - 0.1) < 1e-9, "gain at rest is the first line's");
 	CHECK(fabs(accel_gain(&cfg, 100) - 1.5) < 1e-9, "gain at 100 is 1.5");
 

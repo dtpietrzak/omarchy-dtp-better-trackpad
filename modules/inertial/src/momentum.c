@@ -25,10 +25,10 @@ void inertial_config_defaults(struct inertial_config *cfg)
 		.room_mm = 1000,
 		.lift_hold_ms = 300,
 		.settle_ms = 160,
-		.accel_points = 11,
-		.accel_in = { 1, 2, 5, 10, 20, 30, 40, 60, 80, 100, 120 },
-		.accel_out = { 0.1, 0.3, 1, 2, 5, 10, 20, 40, 80, 150, 200 },
-		.accel_max = 200,
+		.accel_points = 13,
+		.accel_in = { 1, 2, 5, 10, 20, 30, 40, 60, 80, 100, 120, 150, 200 },
+		.accel_out = { 0.1, 0.3, 1, 2, 5, 10, 20, 40, 80, 150, 200, 300, 400 },
+		.accel_max = 500,
 		.accel_window_ms = 50,
 	};
 }

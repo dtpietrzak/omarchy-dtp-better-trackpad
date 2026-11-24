@@ -20,12 +20,13 @@ Usage: omarchy-dtp-inertial <command>
   monitor            Show each flick and its coast live (Ctrl-C stops)
   simulate [px/s]    Show a flick's whole coast with the current settings,
                      without touching anything (default 1200 px/s)
-  set <key> <value>  Change a setting, e.g. set glide_ms 500
+  set <key> <value>  Change a setting, e.g. set glide_max_ms 4000
   config             Print the current settings
   sync               Copy your Hyprland scroll settings into the settings file
   devices            List the touchpads it would follow (asks for sudo)
 
-The feel is two settings: glide_ms (how long it coasts) and gain (how far).
+The feel: glide_min_ms and glide_max_ms (the decay time constant for a gentle and a
+hard flick) and gain (how far). A flick's strength is its speed when your fingers lift.
 Settings: $CONF
 EOF
 }

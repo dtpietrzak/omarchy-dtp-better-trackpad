@@ -28,12 +28,15 @@ check "toggle turns it off" '[[ $(value enabled) == no ]]'
 "$CLI" toggle >/dev/null 2>&1
 check "toggle turns it back on" '[[ $(value enabled) == yes ]]'
 
-"$CLI" set glide_ms 555 >/dev/null
-check "set changes a value" '[[ $(value glide_ms) == 555 ]]'
-check "set leaves comments alone" 'grep -q "^# How long a flick coasts" "$tmp/conf"'
+"$CLI" set glide_max_ms 4321 >/dev/null
+check "set changes a value" '[[ $(value glide_max_ms) == 4321 ]]'
+check "set leaves comments alone" 'grep -q "^# The glide's decay time constant" "$tmp/conf"'
 
 before=$(cat "$tmp/conf")
-check "set rejects a bad value" '! "$CLI" set glide_ms banana >/dev/null 2>&1'
+check "set rejects a bad value" '! "$CLI" set glide_max_ms banana >/dev/null 2>&1'
+check "set rejects the old glide_ms" '! "$CLI" set glide_ms 500 >/dev/null 2>&1'
+out=$("$CLI" set glide_ms 500 2>&1 || true)
+check "and says what replaced it" 'grep -q glide_min_ms <<<"$out"'
 check "set rejects an out-of-range value" '! "$CLI" set gain 9999 >/dev/null 2>&1'
 check "set rejects an unknown key" '! "$CLI" set nope 1 >/dev/null 2>&1'
 check "set rejects a bad key name" '! "$CLI" set "a=b" 1 >/dev/null 2>&1'

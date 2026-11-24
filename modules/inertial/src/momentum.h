@@ -14,8 +14,12 @@
 struct inertial_config {
 	bool enabled;
 	bool debug;
-	/* Seconds for the speed to fall to 1/e. Larger coasts longer. */
-	double glide_ms;
+	/* The decay time constant: the milliseconds for the speed to fall to 1/e (about a
+	 * third); the whole glide lasts three or four times that. It depends on how hard the
+	 * flick was: a flick at min_velocity uses glide_min_ms, one at max_velocity
+	 * glide_max_ms, and those in between in a straight line. */
+	double glide_min_ms;
+	double glide_max_ms;
 	/* Slower than this when the fingers lift (pixels per second): no momentum. */
 	double min_velocity;
 	/* Faster than this is capped, so one wild flick can't run away. */
@@ -47,7 +51,8 @@ void inertial_config_defaults(struct inertial_config *cfg);
 struct momentum {
 	struct { double t, dx, dy; } samples[MO_SAMPLES];
 	int head, count;
-	double vx, vy; /* scroll units per second, once the fingers have lifted */
+	double vx, vy; /* pixels per second, once the fingers have lifted */
+	double tau;    /* the time constant in seconds, chosen at the lift from the flick's speed */
 	bool active;
 };
 

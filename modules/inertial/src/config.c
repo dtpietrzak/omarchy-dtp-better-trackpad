@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum kind { K_BOOL, K_DOUBLE };
+enum kind { K_BOOL, K_DOUBLE, K_REPLACED };
 
 struct key {
 	const char *name;
@@ -20,12 +20,14 @@ struct key {
 static const struct key keys[] = {
 	{ "enabled", K_BOOL, F(enabled), 0, 1 },
 	{ "debug", K_BOOL, F(debug), 0, 1 },
-	{ "glide_ms", K_DOUBLE, F(glide_ms), 10, 5000 },
+	{ "glide_min_ms", K_DOUBLE, F(glide_min_ms), 10, 60000 },
+	{ "glide_max_ms", K_DOUBLE, F(glide_max_ms), 10, 60000 },
 	{ "min_velocity", K_DOUBLE, F(min_velocity), 0, 1e6 },
 	{ "max_velocity", K_DOUBLE, F(max_velocity), 1, 1e7 },
 	{ "window_ms", K_DOUBLE, F(window_ms), 10, 500 },
 	{ "pause_ms", K_DOUBLE, F(pause_ms), 0, 1000 },
 	{ "stop_velocity", K_DOUBLE, F(stop_velocity), 0, 1e5 },
+	{ "glide_ms", K_REPLACED, 0, 0, 0 },
 	{ "gain", K_DOUBLE, F(gain), 0.01, 50 },
 	{ "notch_px", K_DOUBLE, F(notch_px), 1, 1000 },
 	{ "touchpad_scroll_factor", K_DOUBLE, F(touchpad_scroll_factor), 0.0001, 1000 },
@@ -60,6 +62,8 @@ static int set_value(const struct key *k, struct inertial_config *cfg, const cha
 		else
 			return -1;
 		return 0;
+	case K_REPLACED:
+		return -2;
 	case K_DOUBLE: {
 		double d;
 
@@ -113,7 +117,14 @@ int inertial_config_parse(FILE *in, struct inertial_config *cfg, FILE *err)
 			problems++;
 			continue;
 		}
-		if (set_value(&keys[i], cfg, value)) {
+		switch (set_value(&keys[i], cfg, value)) {
+		case 0:
+			break;
+		case -2:
+			fprintf(err, "config line %d: %s is replaced by glide_min_ms and glide_max_ms; delete this line\n", lineno, key);
+			problems++;
+			break;
+		default:
 			fprintf(err, "config line %d: bad value for %s\n", lineno, key);
 			problems++;
 		}

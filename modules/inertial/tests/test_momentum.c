@@ -51,13 +51,78 @@ static void test_flick_coasts_and_stops(void)
 	v0 = m.vy;
 	CHECK(v0 > 1000 && v0 < 1400, "starting speed is about the fingers' speed");
 	total = coast(&m, &cfg, &ms, &dx);
-	/* Exponential decay: distance is about speed * glide, until it falls under stop_velocity. */
-	CHECK(total > 1200 * 0.4 * 0.9 && total < 1200 * 0.4 * 1.05, "distance is about speed times glide");
-	CHECK(ms > 400 && ms < 3000, "it settles in a second or two");
+	/* With the defaults a 1200 px/s flick uses a time constant of about 500 + 0.134 * 4500 =
+	 * 1100 ms, carries about speed * tau, and lasts tau * ln(speed / stop_velocity). */
+	CHECK(total > 1100 && total < 1400, "distance is the speed times the time constant");
+	CHECK(ms > 3700 && ms < 4400, "it lasts a few time constants");
 	CHECK(!m.active, "and has stopped");
 	v1 = m.vy;
 	CHECK(v1 == 0, "no speed left");
 	CHECK(dx == 0, "a vertical flick doesn't drift sideways");
+}
+
+/* The time constant (ms) chosen for a flick at `speed` px/s, or -1 if it doesn't coast. */
+static double tau_ms_at(const struct inertial_config *cfg, double speed)
+{
+	struct momentum m;
+	double t;
+
+	mo_init(&m);
+	t = scroll(&m, 0, speed, 100, +1);
+	if (!mo_lift(&m, t, cfg))
+		return -1;
+	return m.tau * 1000.0;
+}
+
+static void test_time_constant_grows_linearly_with_flick_speed(void)
+{
+	struct inertial_config cfg;
+	double slow, mid, fast, beyond, a, b, c;
+
+	inertial_config_defaults(&cfg);
+	cfg.glide_min_ms = 500;
+	cfg.glide_max_ms = 5000;
+	cfg.min_velocity = 200;
+	cfg.max_velocity = 4000;
+
+	slow = tau_ms_at(&cfg, 230); /* the speed measured from steps lands a little under what was fed */
+	mid = tau_ms_at(&cfg, 2100); /* halfway between 200 and 4000 */
+	fast = tau_ms_at(&cfg, 4000);
+	beyond = tau_ms_at(&cfg, 30000);
+	CHECK(slow > 0 && fabs(slow - 500) < 90, "the gentlest flick uses glide_min_ms");
+	CHECK(fabs(mid - 2750) < 150, "a flick halfway up the speeds uses halfway between");
+	CHECK(fabs(fast - 5000) < 150, "the hardest flick uses glide_max_ms");
+	CHECK(fabs(beyond - 5000) < 150, "faster than that is capped, not longer");
+	CHECK(slow < mid && mid < fast, "stronger flicks get a longer time constant");
+
+	/* Equal steps in speed make equal steps in the time constant. */
+	a = tau_ms_at(&cfg, 1000);
+	b = tau_ms_at(&cfg, 2000);
+	c = tau_ms_at(&cfg, 3000);
+	CHECK(fabs((b - a) - (c - b)) < 120, "it is a straight line");
+
+	cfg.glide_max_ms = 2000;
+	CHECK(fabs(tau_ms_at(&cfg, 4000) - 2000) < 100, "glide_max_ms is the top of the line");
+}
+
+static void test_the_coast_follows_its_time_constant(void)
+{
+	struct inertial_config cfg;
+	struct momentum m;
+	double t, ms, dx, total, tau;
+
+	inertial_config_defaults(&cfg);
+	cfg.min_velocity = 200;
+	cfg.max_velocity = 4000;
+	mo_init(&m);
+	t = scroll(&m, 0, 2000, 100, +1);
+	mo_lift(&m, t, &cfg);
+	tau = m.tau;
+	total = coast(&m, &cfg, &ms, &dx);
+	/* Distance is the speed times the time constant (less what is left at the end) ... */
+	CHECK(fabs(total - 2000 * tau) / (2000 * tau) < 0.12, "distance is speed times the time constant");
+	/* ... and it ends when the speed has fallen to stop_velocity: tau * ln(speed / stop). */
+	CHECK(fabs(ms / 1000.0 - tau * log(2000.0 / cfg.stop_velocity)) < 0.15, "it lasts tau * ln(speed / stop)");
 }
 
 static void test_direction_is_kept(void)
@@ -229,11 +294,12 @@ static void test_config(void)
 	int problems;
 
 	inertial_config_defaults(&cfg);
-	fputs("glide_ms = 600\n# comment\ngain = 1.5\nenabled = no\nbogus = 1\nglide_ms = banana\ngain = 9999\n", f);
+	fputs("glide_min_ms = 600\n# comment\ngain = 1.5\nenabled = no\nbogus = 1\nglide_max_ms = banana\ngain = 9999\nglide_ms = 400\n", f);
 	rewind(f);
 	problems = inertial_config_parse(f, &cfg, err);
-	CHECK(problems == 3, "three bad lines are counted");
-	CHECK(cfg.glide_ms == 600 && cfg.gain == 1.5 && !cfg.enabled, "good lines apply");
+	CHECK(problems == 4, "four bad lines are counted, the replaced glide_ms among them");
+	CHECK(cfg.glide_min_ms == 600 && cfg.gain == 1.5 && !cfg.enabled, "good lines apply");
+	CHECK(cfg.glide_max_ms == 5000, "a bad value leaves the default");
 	fclose(f);
 	fclose(err);
 }
@@ -241,6 +307,8 @@ static void test_config(void)
 int main(void)
 {
 	test_flick_coasts_and_stops();
+	test_time_constant_grows_linearly_with_flick_speed();
+	test_the_coast_follows_its_time_constant();
 	test_direction_is_kept();
 	test_no_flick_cases();
 	test_speed_is_capped();

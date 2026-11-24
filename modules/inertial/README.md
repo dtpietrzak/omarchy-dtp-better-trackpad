@@ -49,7 +49,7 @@ It needs root because it reads the touchpad and creates a virtual mouse. The ser
 ## Tuning
 
 ```bash
-omarchy-dtp-inertial set glide_ms 500   # how long it coasts
+omarchy-dtp-inertial set glide_max_ms 4000   # the glide of a hard flick
 omarchy-dtp-inertial set gain 1.3       # how far it carries
 omarchy-dtp-inertial simulate 1200      # see a whole coast, without touching anything
 omarchy-dtp-inertial monitor            # watch your real flicks live
@@ -57,10 +57,10 @@ omarchy-dtp-inertial monitor            # watch your real flicks live
 
 The settings file reloads the moment it is saved. The two that matter:
 
-- **`glide_ms`** is how long a flick coasts (about three times this in all). Longer is floatier.
+- **`glide_min_ms` and `glide_max_ms`** are the glide's decay time constant (the time for the speed to fall to about a third, so the whole glide lasts three or four times this) for the gentlest flick that coasts and for the hardest. In between it is a straight line in the flick's speed when your fingers lift (pixels per second). Longer is floatier.
 - **`gain`** is how far it carries. 1.0 keeps going about as far as your fingers were going.
 
-`min_velocity` keeps slow, careful scrolling exact (no coasting). `max_velocity` stops a wild swipe running away. Speeds are in screen pixels per second, as Hyprland scales your touchpad, so they mean the same on any touchpad. Use `monitor` to see what your flicks reach.
+`min_velocity` keeps slow, careful scrolling exact (no coasting), and is the flick speed that gets `glide_min_ms`. `max_velocity` stops a wild swipe running away, and is the speed that gets `glide_max_ms`: set it a little above your hardest flick to make the top of the line reachable. Speeds are in screen pixels per second, as Hyprland scales your touchpad, so they mean the same on any touchpad. Use `monitor` to see what your flicks reach.
 
 If most apps scroll much more or less per notch than you expect, change `gain` first. `notch_px` is only the assumed size of one wheel notch (about 60 px) and is there to match your apps.
 

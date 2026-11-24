@@ -289,8 +289,9 @@ static void handle_libinput(void)
 				if (mo_lift(&S.mo, t, &S.cfg)) {
 					S.flick_speed = hypot(S.mo.vx, S.mo.vy);
 					if (S.cfg.debug)
-						printf("flick: %.0f px/s (v %.0f, h %.0f), coasting\n", S.flick_speed, S.mo.vy,
-						       S.mo.vx);
+						printf("flick: %.0f px/s (v %.0f, h %.0f), time constant %.0f ms, about %.0f ms in all\n", S.flick_speed,
+						       S.mo.vy, S.mo.vx, S.mo.tau * 1000.0,
+						       S.mo.tau * 1000.0 * log(fmax(S.flick_speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)));
 					start_coast();
 				} else if (S.cfg.debug) {
 					printf("lift: no flick\n");
@@ -393,8 +394,8 @@ static void load_config(bool report)
 	if (!S.cfg.enabled)
 		cancel("turned off");
 	if (report)
-		printf("settings reloaded (%s, glide %.0f ms, gain %.2f)\n", S.cfg.enabled ? "on" : "off", S.cfg.glide_ms,
-		       S.cfg.gain);
+		printf("settings reloaded (%s, glide %.0f-%.0f ms, gain %.2f)\n", S.cfg.enabled ? "on" : "off",
+		       S.cfg.glide_min_ms, S.cfg.glide_max_ms, S.cfg.gain);
 }
 
 static void usage(void)
@@ -449,6 +450,9 @@ int main(int argc, char **argv)
 		}
 	}
 	if (sim) {
+		/* `--simulate 3000` as well as `--simulate=3000`: getopt only takes the second. */
+		if (optind < argc && atof(argv[optind]) > 0)
+			sim_speed = atof(argv[optind]);
 		inertial_config_load(S.conf_path, &S.cfg, stderr);
 		return simulate(sim_speed);
 	}

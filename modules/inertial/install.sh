@@ -52,6 +52,14 @@ sudo install -Dm644 "$ROOT/system/$SERVICE" "/etc/systemd/system/$SERVICE"
 sudo install -d -m755 "$CONF_DIR"
 if sudo test -f "$CONF"; then
   echo "Keeping your settings in $CONF"
+  # glide_ms (a decay time) became glide_min_ms and glide_max_ms (how long a gentle and
+  # a hard flick glide). Replace the old line, keeping everything else.
+  if sudo grep -q -E '^[[:space:]]*glide_ms[[:space:]]*=' "$CONF"; then
+    sudo sed -i -E '/^[[:space:]]*glide_ms[[:space:]]*=/d' "$CONF"
+    echo "glide_min_ms = 500" | sudo tee -a "$CONF" >/dev/null
+    echo "glide_max_ms = 5000" | sudo tee -a "$CONF" >/dev/null
+    echo "Your glide_ms setting is replaced by glide_min_ms and glide_max_ms (see: omarchy-dtp-inertial config)."
+  fi
 else
   sudo install -m664 -o root -g wheel "$ROOT/config/inertial.conf" "$CONF"
   # First install: take your compositor's scroll settings, so the coasting points
@@ -66,7 +74,7 @@ sudo systemctl restart "$SERVICE"
 sleep 1
 if systemctl is-active --quiet "$SERVICE"; then
   echo "Touchpad momentum is running. Turn it off with: omarchy-dtp-inertial off"
-  echo "Tune it with: omarchy-dtp-inertial set glide_ms 500   (and: set gain 1.2)"
+  echo "Tune it with: omarchy-dtp-inertial set glide_max_ms 4000   (and: set gain 1.2)"
 else
   echo "The daemon did not start. Its log:" >&2
   journalctl -u "$SERVICE" -n 20 -o cat --no-pager >&2 || true

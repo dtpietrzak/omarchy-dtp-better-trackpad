@@ -8,7 +8,8 @@ void inertial_config_defaults(struct inertial_config *cfg)
 	*cfg = (struct inertial_config){
 		.enabled = true,
 		.debug = false,
-		.glide_ms = 400,
+		.glide_min_ms = 500,
+		.glide_max_ms = 5000,
 		.min_velocity = 150,
 		.max_velocity = 8000,
 		.window_ms = 80,
@@ -78,6 +79,13 @@ bool mo_lift(struct momentum *m, double t, const struct inertial_config *cfg)
 			vx *= cfg->max_velocity / speed;
 			vy *= cfg->max_velocity / speed;
 		}
+		/* Linear from the slowest flick that coasts to the fastest allowed. */
+		double f = cfg->max_velocity > cfg->min_velocity
+				   ? (fmin(speed, cfg->max_velocity) - cfg->min_velocity) / (cfg->max_velocity - cfg->min_velocity)
+				   : 0.0;
+		double glide = cfg->glide_min_ms + fmax(0.0, fmin(1.0, f)) * (cfg->glide_max_ms - cfg->glide_min_ms);
+
+		m->tau = glide / 1000.0;
 		m->vx = vx;
 		m->vy = vy;
 		m->active = true;
@@ -96,7 +104,7 @@ void mo_cancel(struct momentum *m)
 
 bool mo_step(struct momentum *m, double dt, const struct inertial_config *cfg, double *dx, double *dy)
 {
-	double tau = cfg->glide_ms / 1000.0, decay, travelled;
+	double tau = m->tau, decay, travelled;
 
 	*dx = *dy = 0;
 	if (!m->active)

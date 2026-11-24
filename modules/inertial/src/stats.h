@@ -43,7 +43,7 @@ struct inertial_stats {
 		double speed;       /* px/s now */
 		double elapsed_ms;
 		double distance_px; /* moved so far */
-		long wheel_units;   /* high-resolution wheel units sent so far */
+		long finger_mm;     /* how far the virtual fingers have moved, mm */
 	} coast;
 
 	/* The scroll in progress, while the fingers are down. */

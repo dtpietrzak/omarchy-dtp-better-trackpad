@@ -22,6 +22,9 @@ void inertial_config_defaults(struct inertial_config *cfg)
 		.reverse = false,
 		.mouse_scroll_factor = 1.0,
 		.mouse_natural = false,
+		.room_mm = 1000,
+		.lift_hold_ms = 60,
+		.settle_ms = 160,
 	};
 }
 

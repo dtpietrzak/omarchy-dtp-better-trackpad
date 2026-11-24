@@ -1,0 +1,7 @@
+# The virtual touchpad from omarchy-dtp-inertial is the built-in touchpad, so
+# libinput pairs it with the built-in keyboard (disable-while-typing and so on).
+ACTION!="add|change", GOTO="omarchy_dtp_inertial_end"
+SUBSYSTEM!="input", GOTO="omarchy_dtp_inertial_end"
+KERNEL!="event*", GOTO="omarchy_dtp_inertial_end"
+ATTRS{name}=="* (inertial)", ENV{ID_INPUT_TOUCHPAD_INTEGRATION}="internal", ENV{ID_INTEGRATION}="internal"
+LABEL="omarchy_dtp_inertial_end"

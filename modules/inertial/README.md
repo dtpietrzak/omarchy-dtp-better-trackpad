@@ -6,16 +6,18 @@ Wayland compositors and most toolkits stop scrolling the instant your fingers li
 
 ## How it works
 
-A small daemon watches the touchpad the way Hyprland does (through libinput, so the scroll values are the same ones):
+A small daemon sits between the touchpad and Hyprland, the way the palm-rejection module does:
 
-- While you scroll with two fingers it only watches, and keeps your speed.
-- When your fingers lift, the speed they had becomes a starting speed that dies away smoothly.
-- It keeps scrolling through a virtual mouse wheel until the glide runs out. Every app handles that like any mouse wheel.
-- Touching the touchpad, moving the pointer, or scrolling again stops it at once.
+- It takes over the touchpad (or the palm-rejection module's virtual one, when that is installed) and copies every event to a virtual touchpad with ` (inertial)` added to its name. Hyprland uses that one.
+- While you scroll it only copies, and keeps track of your speed.
+- When two scrolling fingers lift, the virtual touchpad doesn't lift them. It keeps two virtual fingers down, moving the way yours were going and slowing down smoothly, and lifts them once they have come to rest.
+- Touching the touchpad stops the glide at once.
 
-It never grabs or changes the real touchpad. If it stops, scrolling is exactly as stock. It follows whichever touchpad Hyprland uses, including the virtual one from the [palm-rejection module](../palm-rejection/README.md).
+To libinput, Hyprland and every app, that is simply two fingers scrolling and slowing to a stop. Every app gets exactly the same input, and no app is treated differently. Apps that coast by themselves (GTK, Firefox) see the scroll end at rest, so they don't add a second glide on top. Apps that don't coast (Qt, terminals) get it anyway, because to them it is still scrolling.
 
-Apps get the coasting as wheel scrolling, not as touchpad scrolling. That is smooth in modern toolkits (GTK 4, Qt 6, Chromium, Firefox) because the wheel events are high-resolution, but how far one notch scrolls is each app's own choice. See Tuning.
+The virtual touchpad is the real one with `room_mm` (1 m) of extra surface on every side, so the virtual fingers have room to travel. If a glide still reaches the edge, the fingers hold still, lift, land on the far side and carry on. Before lifting in the middle of a glide they hold still for `settle_ms` and make one tiny movement, so apps that coast by themselves see the scroll end at rest.
+
+If the daemon stops, the kernel gives the touchpad back and scrolling is exactly as stock. If palm rejection is turned off with `omarchy-dtp-palm-rejection off`, this sits on a silent touchpad until palm rejection is back on, so inertial scrolling is off with it for now.
 
 ## Requirements
 
@@ -41,11 +43,12 @@ It builds the daemon, runs the tests, and installs (with sudo):
 | `/usr/local/bin/omarchy-dtp-inertial` | The on/off and tuning command |
 | `/etc/systemd/system/omarchy-dtp-inertial.service` | Starts it at boot and restarts it if it stops |
 | `/usr/local/share/omarchy-dtp-inertial/overlay/shell.qml` | The on-screen debugger |
+| `/etc/udev/rules.d/90-omarchy-dtp-inertial.rules` | Marks the virtual touchpad as built in |
 | `/etc/omarchy-dtp-inertial/inertial.conf` | Settings, writable by `wheel` |
 
-On first install it also copies your Hyprland scroll settings (natural scrolling and scroll factors) into the settings file, so the coasting points the same way and goes the same distance as your fingers. Run `omarchy-dtp-inertial sync` again if you change those in Hyprland.
+On first install it also copies your Hyprland touchpad scroll factor into the settings file, so the speeds in the settings are the pixels you see. Run `omarchy-dtp-inertial sync` again if you change those in Hyprland.
 
-It needs root because it reads the touchpad and creates a virtual mouse. The service is locked down to just that: no network, no home folder, no capabilities.
+It needs root because it takes over the touchpad and creates a virtual one. The service is locked down to just that: no network, no home folder, no capabilities.
 
 ## Tuning
 
@@ -63,8 +66,6 @@ The settings file reloads the moment it is saved. The two that matter:
 - **`gain`** is how far it carries. 1.0 keeps going about as far as your fingers were going.
 
 `min_velocity` keeps slow, careful scrolling exact (no coasting), and is the flick speed that gets `glide_min_ms`. `max_velocity` stops a wild swipe running away, and is the speed that gets `glide_max_ms`: set it a little above your hardest flick to make the top of the line reachable. Speeds are in screen pixels per second, as Hyprland scales your touchpad, so they mean the same on any touchpad. Use `monitor` to see what your flicks reach.
-
-If most apps scroll much more or less per notch than you expect, change `gain` first. `notch_px` is only the assumed size of one wheel notch (about 60 px) and is there to match your apps.
 
 ## The on-screen debugger
 

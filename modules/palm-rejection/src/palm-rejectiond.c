@@ -99,7 +99,9 @@ static bool is_touchpad(struct libevdev *d)
 	       libevdev_has_event_code(d, EV_ABS, ABS_MT_TOUCH_MAJOR) &&
 	       libevdev_has_event_code(d, EV_KEY, BTN_TOOL_FINGER) &&
 	       !libevdev_has_property(d, INPUT_PROP_DIRECT) &&
-	       !has_suffix(libevdev_get_name(d), CLONE_SUFFIX);
+	       !has_suffix(libevdev_get_name(d), CLONE_SUFFIX) &&
+	       /* The inertial module's virtual touchpad, which sits after this one. */
+	       !strstr(libevdev_get_name(d), " (inertial)");
 }
 
 static bool is_keyboard(struct libevdev *d)

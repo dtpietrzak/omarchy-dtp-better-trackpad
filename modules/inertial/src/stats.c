@@ -39,7 +39,7 @@ int stats_json(char *buf, size_t size, const struct inertial_stats *s)
 		     "\"stepRaw\":%.1f,\"stepPx\":%.2f,\"peakSpeed\":%.0f,"
 		     "\"lifts\":%d,\"flicks\":%d,"
 		     "\"last\":{\"any\":%s,\"speed\":%.0f,\"peak\":%.0f,\"gapMs\":%.0f,\"durationMs\":%.0f,\"steps\":%d,\"scrolledPx\":%.0f,\"avgSpeed\":%.0f,\"reason\":\"%s\",\"wheelDir\":%d,\"fingerDir\":%d,\"coasted\":%s,\"tauMs\":%.0f,\"totalMs\":%.0f,\"distancePx\":%.0f},"
-		     "\"current\":{\"durationMs\":%.0f,\"steps\":%d,\"scrolledPx\":%.0f},\"coast\":{\"speed\":%.0f,\"elapsedMs\":%.0f,\"distancePx\":%.0f,\"wheelUnits\":%ld},"
+		     "\"current\":{\"durationMs\":%.0f,\"steps\":%d,\"scrolledPx\":%.0f},\"coast\":{\"speed\":%.0f,\"elapsedMs\":%.0f,\"distancePx\":%.0f,\"fingerMm\":%ld},"
 		     "\"settings\":{\"enabled\":%s,\"minVelocity\":%.0f,\"maxVelocity\":%.0f,\"glideMinMs\":%.0f,"
 		     "\"glideMaxMs\":%.0f,\"gain\":%.2f,\"stopVelocity\":%.0f},"
 		     "\"device\":\"%s\",\"history\":[",
@@ -49,7 +49,7 @@ int stats_json(char *buf, size_t size, const struct inertial_stats *s)
 		     fin(s->last.scrolled_px), fin(s->last.avg_speed), s->last.reason ? s->last.reason : "",
 		     s->last.wheel_dir, s->last.finger_dir, s->last.coasted ? "true" : "false", fin(s->last.tau_ms), fin(s->last.total_ms),
 		     fin(s->last.distance_px), fin(s->current.duration_ms), s->current.steps, fin(s->current.scrolled_px), fin(s->coast.speed), fin(s->coast.elapsed_ms), fin(s->coast.distance_px),
-		     s->coast.wheel_units, s->cfg.enabled ? "true" : "false", fin(s->cfg.min_velocity),
+		     s->coast.finger_mm, s->cfg.enabled ? "true" : "false", fin(s->cfg.min_velocity),
 		     fin(s->cfg.max_velocity), fin(s->cfg.glide_min_ms), fin(s->cfg.glide_max_ms), fin(s->cfg.gain),
 		     fin(s->cfg.stop_velocity), device);
 	if (n < 0 || (size_t)n >= size)
@@ -103,7 +103,7 @@ void stats_sample(struct inertial_stats *s)
 	s->coast.speed = 1130;
 	s->coast.elapsed_ms = 1450;
 	s->coast.distance_px = 2980;
-	s->coast.wheel_units = 6340;
+	s->coast.finger_mm = 212;
 	s->history[0] = (typeof(s->history[0])){ 2410, 2890, 210, 310, true };
 	s->history[1] = (typeof(s->history[0])){ 95, 130, 90, 9, false };
 	s->history[2] = (typeof(s->history[0])){ 840, 1020, 160, 120, true };

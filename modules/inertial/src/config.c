@@ -36,6 +36,9 @@ static const struct key keys[] = {
 	{ "reverse", K_BOOL, F(reverse), 0, 1 },
 	{ "mouse_scroll_factor", K_DOUBLE, F(mouse_scroll_factor), 0.0001, 1000 },
 	{ "mouse_natural", K_BOOL, F(mouse_natural), 0, 1 },
+	{ "room_mm", K_DOUBLE, F(room_mm), 0, 5000 },
+	{ "lift_hold_ms", K_DOUBLE, F(lift_hold_ms), 0, 200 },
+	{ "settle_ms", K_DOUBLE, F(settle_ms), 0, 1000 },
 };
 
 static char *trim(char *s)

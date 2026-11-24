@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and install omarchy-dtp-inertial, then start it. The system parts
-# (binaries, systemd service, settings file) need sudo. Safe to run again: it
+# (binaries, systemd service, udev rule, settings file) need sudo. Safe to run again: it
 # rebuilds, reinstalls, restarts the daemon and keeps your settings.
 #
 #   ./install.sh
@@ -12,6 +12,7 @@ PREFIX=/usr/local
 CONF_DIR=/etc/omarchy-dtp-inertial
 CONF="$CONF_DIR/inertial.conf"
 SERVICE=omarchy-dtp-inertial.service
+RULES=/etc/udev/rules.d/90-omarchy-dtp-inertial.rules
 
 fail() {
   echo "install: $*" >&2
@@ -49,6 +50,7 @@ echo "Installing (sudo)..."
 sudo install -Dm755 "$ROOT/build/omarchy-dtp-inertiad" "$PREFIX/bin/omarchy-dtp-inertiad"
 sudo install -Dm755 "$ROOT/bin/omarchy-dtp-inertial" "$PREFIX/bin/omarchy-dtp-inertial"
 sudo install -Dm644 "$ROOT/system/$SERVICE" "/etc/systemd/system/$SERVICE"
+sudo install -Dm644 "$ROOT/system/90-omarchy-dtp-inertial.rules" "$RULES"
 sudo install -Dm644 "$ROOT/overlay/shell.qml" "$PREFIX/share/omarchy-dtp-inertial/overlay/shell.qml"
 sudo install -d -m755 "$CONF_DIR"
 if sudo test -f "$CONF"; then
@@ -68,6 +70,7 @@ else
   "$PREFIX/bin/omarchy-dtp-inertial" sync || echo "Could not read Hyprland's scroll settings; run 'omarchy-dtp-inertial sync' from your desktop."
 fi
 
+sudo udevadm control --reload
 sudo systemctl daemon-reload
 sudo systemctl enable "$SERVICE" >/dev/null 2>&1
 sudo systemctl restart "$SERVICE"

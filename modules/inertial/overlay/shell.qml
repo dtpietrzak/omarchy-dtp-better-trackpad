@@ -196,9 +196,9 @@ ShellRoot {
                     Line {
                         visible: root.s && root.s.last.coasted
                         label: "direction"
-                        // Which way the fingers went and which way the coast is sent. With natural
-                        // scrolling the page should keep going the way the fingers went.
-                        value: root.s ? "fingers " + (root.s.last.fingerDir > 0 ? "↑" : "↓") + " → wheel " + (root.s.last.wheelDir > 0 ? "↑" : "↓") + " (page " + (root.s.last.wheelDir > 0 ? "up" : "down") + ")" : ""
+                        // Which way the fingers went. The virtual fingers carry on the same way, and the
+                        // desktop applies natural scrolling to them like to real ones.
+                        value: root.s ? "fingers " + (root.s.last.fingerDir > 0 ? "↑" : "↓") + " → virtual fingers keep going " + (root.s.last.fingerDir > 0 ? "↑" : "↓") : ""
                     }
                     Line {
                         visible: root.s && root.s.last.coasted
@@ -210,7 +210,7 @@ ShellRoot {
                 // The coast in progress
                 Text { visible: root.coasting; text: "COASTING"; color: root.good; font.family: root.mono; font.pixelSize: 10; font.bold: true }
                 Line { visible: root.coasting; label: "speed"; value: root.s ? root.fmt(root.s.coast.speed) + " px/s  ·  " + root.secs(root.s.coast.elapsedMs) : "" }
-                Line { visible: root.coasting; label: "moved"; value: root.s ? root.fmt(root.s.coast.distancePx) + " px  ·  " + root.fmt(root.s.coast.wheelUnits) + " wheel" : "" }
+                Line { visible: root.coasting; label: "moved"; value: root.s ? root.fmt(root.s.coast.distancePx) + " px  ·  " + root.fmt(root.s.coast.fingerMm) + " mm of virtual finger" : "" }
 
                 Rule { visible: root.fresh && root.s.history.length > 0 }
 

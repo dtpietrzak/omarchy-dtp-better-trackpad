@@ -1,15 +1,23 @@
 /* omarchy-dtp-inertiad: momentum for two-finger touchpad scrolling, for the
- * whole desktop at once.
+ * whole desktop at once, the same in every app.
  *
- * Wayland compositors, and most toolkits on them, stop scrolling the instant
- * your fingers lift. This daemon watches the touchpad the way the compositor
- * does (through libinput, so the scroll values are the same ones), notices when
- * two-finger scrolling ends and how fast it was going, and keeps scrolling for
- * a moment by sending mouse-wheel events through a virtual mouse. Every app
- * scrolls from those like from any wheel, so there is one place to tune it.
+ * It sits between the touchpad and the compositor: it grabs the touchpad (or
+ * the palm-rejection module's virtual one) and copies every event to a virtual
+ * touchpad, which is the one the compositor uses. When two fingers lift at the
+ * end of a flick, the virtual touchpad doesn't lift them. It keeps two virtual
+ * fingers on its surface, moving the way the real ones were going and slowing
+ * down, and lifts them once they have come to rest. To libinput, the compositor
+ * and every app, that is simply someone scrolling and slowing to a stop: the
+ * same input for all of them, with no app treated differently.
  *
- * It never touches the real touchpad: no grab, no changes. If it stops, the
- * touchpad is exactly as it was. */
+ * Apps that coast on their own see the scroll end at rest, so they add nothing.
+ * Apps that don't coast get it anyway, because to them it is still scrolling.
+ *
+ * The virtual touchpad is the real one with room_mm of extra surface around it,
+ * so a long glide rarely runs off its edge. If one does, the fingers hold still,
+ * lift and land again on the far side, and the glide carries on.
+ *
+ * If the daemon stops, the kernel drops the grab and the touchpad is stock. */
 
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -20,6 +28,7 @@
 #include <libevdev/libevdev.h>
 #include <libgen.h>
 #include <libinput.h>
+#include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -38,52 +47,117 @@
 #include "stats.h"
 
 #define CONF_DEFAULT "/etc/omarchy-dtp-inertial/inertial.conf"
-#define TICK_NS 8000000L /* 125 steps a second */
-#define MAX_WATCH 8
+#define CLONE_SUFFIX " (inertial)"
+#define PALM_SUFFIX " (palm rejection)"
+#define TICK_NS 8000000L /* 125 frames a second */
+#define TICK_MS 8.0
 #define SCAN_EVERY_MS 3000.0
+/* After losing the palm-rejection touchpad (it restarts when its settings change), wait this
+ * long for it to come back before taking the real touchpad, which it needs to grab. */
+#define PALM_WAIT_MS 6000.0
 #define STATS_DEFAULT_PATH "/run/omarchy-dtp-inertial/stats.json"
 #define STATS_EVERY_MS 33.0
 #define EV_RING 256
-#define VIRTUAL_NAME "omarchy-dtp-inertial virtual mouse"
+#define MAX_SLOTS 32
+#define NMT (ABS_MAX - ABS_MT_SLOT + 1)
+#define FB_MAX 1024
+/* The tiny last movement before fingers lift mid-glide, and the gap kept from the room's edge. */
+#define NUDGE_MM 0.5
+#define EDGE_MM 3.0
+/* No virtual frame moves further than this, well under libinput's jump detection. */
+#define MAX_STEP_MM 8.0
+/* Ending a glide that has run down: hold still for a couple of frames, then lift. */
+#define END_SETTLE_MS 16.0
+/* Lifting two fingers can brush the pad once more just after; that doesn't stop the glide. */
+#define CANCEL_GUARD_MS 40.0
+/* A finger whose contact has shrunk below this share of its biggest is lifting. libinput ends
+ * a touch on size alone (for Apple touchpads), a frame or two before the touchpad says it lifted,
+ * so the lift is held back from there. */
+#define LIFT_RATIO 0.4
 
-struct watch {
-	int fd;
-	struct libevdev *dev;
-	char path[64];
+enum vstate {
+	V_PASS,   /* copying the touchpad as it is */
+	V_HOLD,   /* fingers lifting at the end of a scroll; the lift is held back while we decide */
+	V_COAST,  /* the virtual fingers are gliding */
+	V_SETTLE, /* the virtual fingers hold still before they lift */
 };
+
+enum settle_why { SETTLE_END, SETTLE_WRAP, SETTLE_CANCEL };
 
 static struct {
 	const char *conf_path;
 	struct inertial_config cfg;
 	struct momentum mo;
 	struct libinput *li;
+	struct libinput_device *li_dev;
+	double li_retry_at;
+
+	/* Where the touches come from: the touchpad, grabbed. */
+	int up_fd;
+	struct libevdev *up;
+	char up_path[64];
+	char up_name[256];
+	bool up_palm;
+	double palm_seen_at;
+
+	/* The virtual touchpad the compositor uses, and what it is showing right now. */
 	struct libevdev_uinput *ui;
-	struct watch watches[MAX_WATCH];
-	int nwatch;
+	char ui_name[300];
+	int nslots;
+	double res_x, res_y; /* units per mm */
+	int min_x, max_x, min_y, max_y; /* the virtual surface, room included */
+	bool has_msc;
+	int o_slot;
+	int o_mt[MAX_SLOTS][NMT];
+	int o_abs[ABS_MT_SLOT];
+	char o_key[KEY_CNT];
+	int o_msc;
+	double o_msc_at;
+
+	/* One frame from the touchpad, collected until its SYN_REPORT. */
+	struct input_event fb[FB_MAX];
+	int nfb;
+
+	/* The virtual fingers. */
+	enum vstate vs;
+	enum settle_why why;
+	double hold_since, settle_until;
+	int vslot[2];
+	double vx[2], vy[2];
+	int vsave[2][NMT];
+	double dir_x, dir_y;
+	int next_tid;
+	bool scroll_active;
+	int size_code; /* ABS_MT_TOUCH_MAJOR, or ABS_MT_PRESSURE, or 0 */
+	int size_tid[MAX_SLOTS];
+	int size_max[MAX_SLOTS];
+
+	/* How far the fingers move for a pixel of scrolling, measured from each scroll. */
+	double mm_per_px;
+	bool mm_measured;
+	double g_mm, g_px;
+
 	int tfd;
 	bool ticking;
 	double last_tick;
-	double rem_x, rem_y;
-	/* for the log */
-	double total_x, total_y;
+	double total_x, total_y, total_mm;
 	double flick_speed;
+
 	/* for the on-screen debugger */
 	const char *stats_path;
 	bool stats_written;
 	double last_stats_write;
-	struct inertial_stats stats; /* the running totals and history; the rest is filled in per write */
-	double last_scroll_ms;       /* daemon clock, when the fingers last scrolled */
-	double last_step_t;          /* libinput clock, time of the last scroll step */
+	struct inertial_stats stats;
+	double last_scroll_ms;
+	double last_step_t;
 	double step_raw, step_px, peak;
-	/* the scroll in progress */
 	bool g_active;
 	double g_start_t, g_path_px;
 	int g_steps;
 	double ev_times[EV_RING];
 	int ev_head;
 	double coast_started;
-	long wheel_units;
-} S = { .tfd = -1 };
+} S = { .tfd = -1, .up_fd = -1 };
 
 static double now_ms(void)
 {
@@ -93,134 +167,292 @@ static double now_ms(void)
 	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
 
-/* ---- Devices ----------------------------------------------------------------- */
-
-static int open_restricted(const char *path, int flags, void *user)
+static bool has_suffix(const char *s, const char *suffix)
 {
-	int fd = open(path, flags | O_CLOEXEC);
+	size_t a = strlen(s), b = strlen(suffix);
 
-	return fd < 0 ? -errno : fd;
+	return a >= b && !strcmp(s + a - b, suffix);
 }
 
-static void close_restricted(int fd, void *user)
+/* ---- What the virtual touchpad shows --------------------------------------------- */
+
+static int mt(int s, int code)
 {
-	close(fd);
+	return S.o_mt[s][code - ABS_MT_SLOT];
 }
 
-static const struct libinput_interface iface = { open_restricted, close_restricted };
-
-/* A touchpad: multi-touch positions, finger tools, and the "pointer" property
- * that separates it from a touchscreen. Not our own virtual mouse. */
-static bool is_touchpad(struct libevdev *dev)
+/* Every event to the virtual touchpad goes through here, so we always know what it shows. */
+static void out_ev(unsigned type, unsigned code, int value)
 {
-	return libevdev_has_event_code(dev, EV_ABS, ABS_MT_POSITION_X) &&
-	       libevdev_has_event_code(dev, EV_KEY, BTN_TOOL_FINGER) &&
-	       libevdev_has_property(dev, INPUT_PROP_POINTER) && !libevdev_has_property(dev, INPUT_PROP_DIRECT) &&
-	       strcmp(libevdev_get_name(dev), VIRTUAL_NAME) != 0;
+	if (!S.ui)
+		return;
+	if (type == EV_ABS) {
+		if (code == ABS_MT_SLOT)
+			S.o_slot = value;
+		else if (code > ABS_MT_SLOT && code <= ABS_MAX) {
+			if (S.o_slot >= 0 && S.o_slot < MAX_SLOTS)
+				S.o_mt[S.o_slot][code - ABS_MT_SLOT] = value;
+		} else if (code < ABS_MT_SLOT)
+			S.o_abs[code] = value;
+	} else if (type == EV_KEY && code < KEY_CNT) {
+		S.o_key[code] = value != 0;
+	} else if (type == EV_MSC && code == MSC_TIMESTAMP) {
+		S.o_msc = value;
+		S.o_msc_at = now_ms();
+	}
+	libevdev_uinput_write_event(S.ui, type, code, value);
 }
 
-static bool watching(const char *path)
+static void out_slot(int s)
 {
-	for (int i = 0; i < S.nwatch; i++)
-		if (!strcmp(S.watches[i].path, path))
+	if (S.o_slot != s)
+		out_ev(EV_ABS, ABS_MT_SLOT, s);
+}
+
+/* The end of a frame we made up: back on the slot the touchpad itself is on (its next frame
+ * only names the slot when it changes), with a timestamp carrying on from its own. */
+static void out_frame(void)
+{
+	if (S.up)
+		out_slot(libevdev_get_current_slot(S.up));
+	if (S.has_msc)
+		out_ev(EV_MSC, MSC_TIMESTAMP, S.o_msc + (int)((now_ms() - S.o_msc_at) * 1000.0));
+	out_ev(EV_SYN, SYN_REPORT, 0);
+}
+
+static int out_contacts(void)
+{
+	int n = 0;
+
+	for (int s = 0; s < S.nslots; s++)
+		if (mt(s, ABS_MT_TRACKING_ID) >= 0)
+			n++;
+	return n;
+}
+
+static int real_contacts(void)
+{
+	int n = 0;
+
+	for (int s = 0; s < S.nslots; s++)
+		if (libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID) >= 0)
+			n++;
+	return n;
+}
+
+/* Keep each real contact's biggest size; true when one is shrinking away, about to lift. */
+static bool track_lifting(void)
+{
+	bool lifting = false;
+
+	if (!S.size_code)
+		return false;
+	for (int s = 0; s < S.nslots; s++) {
+		int tid = libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID);
+		int size = libevdev_get_slot_value(S.up, s, S.size_code);
+
+		if (tid < 0) {
+			S.size_tid[s] = -1;
+			continue;
+		}
+		if (tid != S.size_tid[s]) {
+			S.size_tid[s] = tid;
+			S.size_max[s] = 0;
+		}
+		if (size > S.size_max[s])
+			S.size_max[s] = size;
+		if (S.size_max[s] > 0 && size < LIFT_RATIO * S.size_max[s])
+			lifting = true;
+	}
+	return lifting;
+}
+
+/* Make the virtual touchpad show exactly what the real one does now. */
+static void resync(void)
+{
+	for (unsigned c = 0; c < KEY_CNT; c++) {
+		int v;
+
+		if (!libevdev_has_event_code(S.up, EV_KEY, c))
+			continue;
+		v = libevdev_get_event_value(S.up, EV_KEY, c) != 0;
+		if (v != S.o_key[c])
+			out_ev(EV_KEY, c, v);
+	}
+	for (int s = 0; s < S.nslots; s++) {
+		int tid = libevdev_get_slot_value(S.up, s, ABS_MT_TRACKING_ID);
+
+		if (tid != mt(s, ABS_MT_TRACKING_ID)) {
+			out_slot(s);
+			out_ev(EV_ABS, ABS_MT_TRACKING_ID, tid);
+		}
+		if (tid < 0)
+			continue;
+		for (int c = ABS_MT_SLOT + 1; c <= ABS_MAX; c++) {
+			int v;
+
+			if (c == ABS_MT_TRACKING_ID || !libevdev_has_event_code(S.up, EV_ABS, c))
+				continue;
+			v = libevdev_get_slot_value(S.up, s, c);
+			if (v != mt(s, c)) {
+				out_slot(s);
+				out_ev(EV_ABS, c, v);
+			}
+		}
+	}
+	for (int c = 0; c < ABS_MT_SLOT; c++) {
+		int v;
+
+		if (!libevdev_has_event_code(S.up, EV_ABS, c))
+			continue;
+		v = libevdev_get_event_value(S.up, EV_ABS, c);
+		if (v != S.o_abs[c])
+			out_ev(EV_ABS, c, v);
+	}
+	out_frame();
+}
+
+/* The centroid of the two contacts the virtual touchpad shows, if it shows exactly two. */
+static bool centroid(double *cx, double *cy, int ids[2])
+{
+	int n = 0;
+
+	*cx = *cy = 0;
+	for (int s = 0; s < S.nslots; s++) {
+		if (mt(s, ABS_MT_TRACKING_ID) < 0)
+			continue;
+		if (n < 2)
+			ids[n] = mt(s, ABS_MT_TRACKING_ID);
+		*cx += mt(s, ABS_MT_POSITION_X);
+		*cy += mt(s, ABS_MT_POSITION_Y);
+		n++;
+	}
+	if (n != 2)
+		return false;
+	*cx /= 2;
+	*cy /= 2;
+	return true;
+}
+
+/* Copy the frame from the touchpad as it is, and measure how far two scrolling fingers moved. */
+static void forward_frame(void)
+{
+	double cx0, cy0, cx1, cy1;
+	int ids0[2], ids1[2];
+	bool two0 = centroid(&cx0, &cy0, ids0), two1;
+
+	for (int i = 0; i < S.nfb; i++)
+		if (S.fb[i].type != EV_SYN)
+			out_ev(S.fb[i].type, S.fb[i].code, S.fb[i].value);
+	out_ev(EV_SYN, SYN_REPORT, 0);
+	two1 = centroid(&cx1, &cy1, ids1);
+	if (two0 && two1 && ids0[0] == ids1[0] && ids0[1] == ids1[1] && S.scroll_active)
+		S.g_mm += hypot((cx1 - cx0) / S.res_x, (cy1 - cy0) / S.res_y);
+}
+
+/* ---- The virtual fingers ---------------------------------------------------------- */
+
+static const unsigned tool_keys[] = { BTN_TOUCH, BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP,
+				       BTN_TOOL_QUADTAP, BTN_TOOL_QUINTTAP };
+
+static void move_virtual(double dx_mm, double dy_mm)
+{
+	for (int i = 0; i < 2; i++) {
+		S.vx[i] += dx_mm * S.res_x;
+		S.vy[i] += dy_mm * S.res_y;
+		out_slot(S.vslot[i]);
+		out_ev(EV_ABS, ABS_MT_POSITION_X, (int)lround(S.vx[i]));
+		out_ev(EV_ABS, ABS_MT_POSITION_Y, (int)lround(S.vy[i]));
+	}
+	if (libevdev_has_event_code(S.up, EV_ABS, ABS_X)) {
+		out_ev(EV_ABS, ABS_X, (int)lround(S.vx[0]));
+		out_ev(EV_ABS, ABS_Y, (int)lround(S.vy[0]));
+	}
+	out_frame();
+	S.total_mm += hypot(dx_mm, dy_mm);
+}
+
+static void lift_virtual(void)
+{
+	for (int i = 0; i < 2; i++) {
+		out_slot(S.vslot[i]);
+		out_ev(EV_ABS, ABS_MT_TRACKING_ID, -1);
+	}
+	for (size_t k = 0; k < sizeof(tool_keys) / sizeof(tool_keys[0]); k++)
+		if (S.o_key[tool_keys[k]])
+			out_ev(EV_KEY, tool_keys[k], 0);
+	out_frame();
+}
+
+/* Put the two virtual fingers down again where vx, vy say, as they were before. */
+static void place_virtual(void)
+{
+	const struct input_absinfo *ti = libevdev_get_abs_info(S.up, ABS_MT_TRACKING_ID);
+	int tmax = ti && ti->maximum > 0 ? ti->maximum : 65535;
+
+	for (int i = 0; i < 2; i++) {
+		out_slot(S.vslot[i]);
+		/* Far from the touchpad's own ids, which start small. */
+		S.next_tid = (S.next_tid + 1) % (tmax + 1);
+		if (S.next_tid < tmax / 2)
+			S.next_tid = tmax / 2;
+		out_ev(EV_ABS, ABS_MT_TRACKING_ID, S.next_tid);
+		for (int c = ABS_MT_SLOT + 1; c <= ABS_MAX; c++) {
+			int v;
+
+			if (c == ABS_MT_TRACKING_ID || !libevdev_has_event_code(S.up, EV_ABS, c))
+				continue;
+			v = S.vsave[i][c - ABS_MT_SLOT];
+			if (c == ABS_MT_POSITION_X)
+				v = (int)lround(S.vx[i]);
+			else if (c == ABS_MT_POSITION_Y)
+				v = (int)lround(S.vy[i]);
+			out_ev(EV_ABS, c, v);
+		}
+	}
+	if (libevdev_has_event_code(S.up, EV_KEY, BTN_TOUCH))
+		out_ev(EV_KEY, BTN_TOUCH, 1);
+	if (libevdev_has_event_code(S.up, EV_KEY, BTN_TOOL_DOUBLETAP))
+		out_ev(EV_KEY, BTN_TOOL_DOUBLETAP, 1);
+	if (libevdev_has_event_code(S.up, EV_ABS, ABS_X)) {
+		out_ev(EV_ABS, ABS_X, (int)lround(S.vx[0]));
+		out_ev(EV_ABS, ABS_Y, (int)lround(S.vy[0]));
+	}
+	out_frame();
+}
+
+/* Shift the fingers to the far side of the room on each axis they ran out of. */
+static void wrap_virtual(void)
+{
+	double ex = EDGE_MM * S.res_x, ey = EDGE_MM * S.res_y;
+	double lo_x = fmin(S.vx[0], S.vx[1]), hi_x = fmax(S.vx[0], S.vx[1]);
+	double lo_y = fmin(S.vy[0], S.vy[1]), hi_y = fmax(S.vy[0], S.vy[1]);
+	double sx = 0, sy = 0;
+
+	if (hi_x > S.max_x - 2 * ex || lo_x < S.min_x + 2 * ex)
+		sx = S.dir_x > 0 ? (S.min_x + ex) - lo_x : (S.max_x - ex) - hi_x;
+	if (hi_y > S.max_y - 2 * ey || lo_y < S.min_y + 2 * ey)
+		sy = S.dir_y > 0 ? (S.min_y + ey) - lo_y : (S.max_y - ey) - hi_y;
+	for (int i = 0; i < 2; i++) {
+		S.vx[i] += sx;
+		S.vy[i] += sy;
+	}
+}
+
+static bool would_leave_room(double dx_mm, double dy_mm)
+{
+	double ex = EDGE_MM * S.res_x, ey = EDGE_MM * S.res_y;
+
+	for (int i = 0; i < 2; i++) {
+		double x = S.vx[i] + dx_mm * S.res_x, y = S.vy[i] + dy_mm * S.res_y;
+
+		if (x < S.min_x + ex || x > S.max_x - ex || y < S.min_y + ey || y > S.max_y - ey)
 			return true;
+	}
 	return false;
 }
 
-static void drop_watch(int i)
-{
-	libevdev_free(S.watches[i].dev);
-	close(S.watches[i].fd);
-	S.watches[i] = S.watches[--S.nwatch];
-}
-
-/* Find touchpads we are not following yet and follow them. This catches the
- * palm-rejection virtual trackpad appearing after we started, too. The real
- * one may be grabbed by it, which is fine: we follow whichever one the
- * compositor does, and a grabbed one simply says nothing. */
-static int scan_devices(bool list_only)
-{
-	DIR *d = opendir("/dev/input");
-	struct dirent *e;
-	int found = 0;
-
-	if (!d)
-		return 0;
-	while ((e = readdir(d))) {
-		char path[64];
-		struct libevdev *dev = NULL;
-
-		if (strlen(e->d_name) > 40)
-			continue;
-		int fd;
-
-		if (strncmp(e->d_name, "event", 5))
-			continue;
-		snprintf(path, sizeof(path), "/dev/input/%.40s", e->d_name);
-		if (!list_only && watching(path))
-			continue;
-		fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-		if (fd < 0)
-			continue;
-		if (libevdev_new_from_fd(fd, &dev) < 0 || !is_touchpad(dev)) {
-			libevdev_free(dev);
-			close(fd);
-			continue;
-		}
-		found++;
-		if (list_only) {
-			printf("%s  %s\n", path, libevdev_get_name(dev));
-			libevdev_free(dev);
-			close(fd);
-			continue;
-		}
-		if (S.nwatch >= MAX_WATCH || !libinput_path_add_device(S.li, path)) {
-			libevdev_free(dev);
-			close(fd);
-			continue;
-		}
-		snprintf(S.watches[S.nwatch].path, sizeof(S.watches[0].path), "%s", path);
-		S.watches[S.nwatch].fd = fd;
-		S.watches[S.nwatch].dev = dev;
-		S.nwatch++;
-		printf("following %s (%s)\n", path, libevdev_get_name(dev));
-	}
-	closedir(d);
-	return found;
-}
-
-static int create_virtual_mouse(void)
-{
-	struct libevdev *dev = libevdev_new();
-	int rc;
-
-	libevdev_set_name(dev, VIRTUAL_NAME);
-	libevdev_set_id_bustype(dev, BUS_VIRTUAL);
-	libevdev_set_id_vendor(dev, 0x1);
-	libevdev_set_id_product(dev, 0x1);
-	libevdev_enable_event_type(dev, EV_REL);
-	/* A mouse libinput will accept: motion axes and a button, plus the wheels. */
-	{
-		static const int rel[] = { REL_X, REL_Y, REL_WHEEL, REL_HWHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES };
-
-		for (size_t i = 0; i < sizeof(rel) / sizeof(rel[0]); i++)
-			libevdev_enable_event_code(dev, EV_REL, rel[i], NULL);
-	}
-	libevdev_enable_event_type(dev, EV_KEY);
-	libevdev_enable_event_code(dev, EV_KEY, BTN_LEFT, NULL);
-	libevdev_enable_event_code(dev, EV_KEY, BTN_RIGHT, NULL);
-	rc = libevdev_uinput_create_from_device(dev, LIBEVDEV_UINPUT_OPEN_MANAGED, &S.ui);
-	libevdev_free(dev);
-	if (rc < 0) {
-		fprintf(stderr, "cannot create the virtual mouse: %s\n", strerror(-rc));
-		return -1;
-	}
-	return 0;
-}
-
-/* ---- Momentum ---------------------------------------------------------------- */
-
-/* ---- The on-screen debugger's numbers -------------------------------------------------- */
+/* ---- The on-screen debugger's numbers --------------------------------------------- */
 
 static void note_scroll_event(void)
 {
@@ -253,22 +485,15 @@ static void note_lift(double speed, bool coasted, double lift_t)
 	st->last.coasted = coasted;
 	st->last.peak = S.peak;
 	st->last.reason = mo_reason_text(S.mo.reason);
-	/* Raw scroll values are the plain ones (fingers moving down is positive), so the fingers went
-	 * up when vy is negative. With natural scrolling the page follows the fingers, which is wheel
-	 * up when the fingers went down; `reverse` flips the coast. */
 	{
+		/* libinput's plain values: the fingers went up when vy is negative. */
 		double vy = coasted ? S.mo.vy : 0;
 		int fingers = vy > 0 ? -1 : vy < 0 ? 1 : 0;
-		int wheel = fingers == 0 ? 0 : (S.cfg.touchpad_natural ? -fingers : fingers);
 
-		if (S.cfg.mouse_natural)
-			wheel = -wheel;
 		st->last.finger_dir = fingers;
-		st->last.wheel_dir = S.cfg.reverse ? -wheel : wheel;
+		st->last.wheel_dir = S.cfg.touchpad_natural ? -fingers : fingers;
 	}
 	st->last.gap_ms = S.last_step_t > 0 ? lift_t - S.last_step_t : 0;
-	/* The whole gesture, kept on screen until the next one starts: a light flick is over too
-	 * quickly to read while it happens. */
 	st->last.duration_ms = S.g_active ? S.last_step_t - S.g_start_t : 0;
 	st->last.steps = S.g_active ? S.g_steps : 0;
 	st->last.scrolled_px = S.g_active ? S.g_path_px : 0;
@@ -327,9 +552,9 @@ static void write_stats(bool force)
 		st.coast.speed = hypot(S.mo.vx, S.mo.vy);
 		st.coast.elapsed_ms = t - S.coast_started;
 		st.coast.distance_px = hypot(S.total_x, S.total_y);
-		st.coast.wheel_units = S.wheel_units;
+		st.coast.finger_mm = lround(S.total_mm);
 	}
-	snprintf(st.device, sizeof(st.device), "%s", S.nwatch ? libevdev_get_name(S.watches[0].dev) : "no touchpad found");
+	snprintf(st.device, sizeof(st.device), "%.95s", S.up ? S.up_name : "no touchpad found");
 
 	len = stats_json(buf, sizeof(buf), &st);
 	if (len < 0)
@@ -344,123 +569,203 @@ static void write_stats(bool force)
 		unlink(tmp);
 }
 
-static void stop_ticking(void)
-{
-	struct itimerspec off = { 0 };
+/* ---- Gliding ------------------------------------------------------------------------ */
 
-	if (S.ticking && S.cfg.debug)
-		printf("coast ended: moved %.0f px down, %.0f px across\n", S.total_x, S.total_y);
-	if (S.ticking)
-		S.stats.last.distance_px = hypot(S.total_x, S.total_y);
-	S.ticking = false;
-	S.rem_x = S.rem_y = 0;
-	timerfd_settime(S.tfd, 0, &off, NULL);
-}
-
-/* Stop a coast that is running. The scroll steps recorded so far are kept: lifting two
- * fingers can touch the pad once more just before the lift is reported, and wiping the
- * speed then is what made flicks start only some of the time. */
-static void cancel(const char *why)
+static void set_ticking(bool on)
 {
-	if (S.ticking && S.cfg.debug)
-		printf("coast cancelled: %s\n", why);
-	mo_stop(&S.mo);
-	if (S.ticking)
-		stop_ticking();
-}
+	struct itimerspec spec = { 0 };
 
-static void emit_wheel(int hx, int hy)
-{
-	if (!hx && !hy)
+	if (on == S.ticking)
 		return;
-	if (hy)
-		libevdev_uinput_write_event(S.ui, EV_REL, REL_WHEEL_HI_RES, hy);
-	if (hx)
-		libevdev_uinput_write_event(S.ui, EV_REL, REL_HWHEEL_HI_RES, hx);
-	libevdev_uinput_write_event(S.ui, EV_SYN, SYN_REPORT, 0);
+	if (on) {
+		spec = (struct itimerspec){ .it_interval = { 0, TICK_NS }, .it_value = { 0, TICK_NS } };
+		S.last_tick = now_ms();
+	}
+	S.ticking = on;
+	timerfd_settime(S.tfd, 0, &spec, NULL);
+}
+
+static void begin_settle(enum settle_why why, const char *what)
+{
+	if (why != SETTLE_WRAP) {
+		mo_stop(&S.mo);
+		S.stats.last.distance_px = hypot(S.total_x, S.total_y);
+		if (S.cfg.debug)
+			printf("coast %s: moved %.0f px, virtual fingers %.0f mm\n", what, hypot(S.total_x, S.total_y), S.total_mm);
+	} else if (S.cfg.debug) {
+		printf("coast reached the edge of the room after %.0f mm; picking the fingers up\n", S.total_mm);
+	}
+	S.why = why;
+	S.vs = V_SETTLE;
+	S.settle_until = now_ms() + (why == SETTLE_END ? END_SETTLE_MS : S.cfg.settle_ms);
+}
+
+/* The settle is over: lift the virtual fingers, and land them again if the glide goes on. */
+static void finish_settle(void)
+{
+	if (S.why != SETTLE_END)
+		move_virtual(S.dir_x * NUDGE_MM, S.dir_y * NUDGE_MM);
+	lift_virtual();
+	if (S.why == SETTLE_WRAP && S.mo.active) {
+		wrap_virtual();
+		place_virtual();
+		S.vs = V_COAST;
+		S.last_tick = now_ms();
+		return;
+	}
+	S.vs = V_PASS;
+	set_ticking(false);
+	resync();
 }
 
 static void tick(void)
 {
 	uint64_t expirations;
-	double t = now_ms(), dx, dy;
-	int hx, hy;
+	double t = now_ms(), dt = (t - S.last_tick) / 1000.0, dx, dy, mx, my, m;
 	bool more;
 
 	if (read(S.tfd, &expirations, sizeof(expirations)) < 0)
 		return;
-	more = mo_step(&S.mo, (t - S.last_tick) / 1000.0, &S.cfg, &dx, &dy);
 	S.last_tick = t;
+	if (S.vs == V_SETTLE) {
+		if (t >= S.settle_until)
+			finish_settle();
+		write_stats(false);
+		return;
+	}
+	if (S.vs != V_COAST) {
+		set_ticking(false);
+		return;
+	}
+	more = mo_step(&S.mo, dt, &S.cfg, &dx, &dy);
 	S.total_x += dx;
 	S.total_y += dy;
-	mo_to_wheel(&S.cfg, dx, dy, &S.rem_x, &S.rem_y, &hx, &hy);
-	emit_wheel(hx, hy);
-	S.wheel_units += abs(hx) + abs(hy);
-	if (!more)
-		stop_ticking();
+	mx = dx * S.cfg.gain * S.mm_per_px;
+	my = dy * S.cfg.gain * S.mm_per_px;
+	m = hypot(mx, my);
+	if (m > MAX_STEP_MM) {
+		mx *= MAX_STEP_MM / m;
+		my *= MAX_STEP_MM / m;
+	}
+	if (m > 0) {
+		S.dir_x = mx / hypot(mx, my);
+		S.dir_y = my / hypot(mx, my);
+	}
+	if (would_leave_room(mx, my)) {
+		begin_settle(SETTLE_WRAP, "edge");
+	} else {
+		move_virtual(mx, my);
+		if (!more)
+			begin_settle(SETTLE_END, "ended");
+	}
 	write_stats(false);
 }
 
 static void start_coast(void)
 {
-	struct itimerspec spec = { .it_interval = { 0, TICK_NS }, .it_value = { 0, TICK_NS } };
+	int n = 0;
 
-	S.ticking = true;
-	S.rem_x = S.rem_y = 0;
-	S.total_x = S.total_y = 0;
-	S.wheel_units = 0;
+	for (int s = 0; s < S.nslots && n < 2; s++) {
+		if (mt(s, ABS_MT_TRACKING_ID) < 0)
+			continue;
+		S.vslot[n] = s;
+		S.vx[n] = mt(s, ABS_MT_POSITION_X);
+		S.vy[n] = mt(s, ABS_MT_POSITION_Y);
+		memcpy(S.vsave[n], S.o_mt[s], sizeof(S.vsave[n]));
+		n++;
+	}
+	S.total_x = S.total_y = S.total_mm = 0;
 	S.coast_started = now_ms();
-	S.last_tick = now_ms();
-	timerfd_settime(S.tfd, 0, &spec, NULL);
+	S.dir_x = S.dir_y = 0;
+	S.vs = V_COAST;
+	set_ticking(true);
 }
 
-/* ---- libinput events ----------------------------------------------------------- */
+/* Both fingers are off the touchpad, and the virtual one still shows them down. */
+static void decide(void)
+{
+	double lift_t = S.hold_since;
+	bool coast;
+
+	/* Fingers per pixel, from this scroll, so the glide carries on at the fingers' own pace
+	 * whatever libinput and the compositor make of a millimetre. */
+	if (S.g_px > 30 && S.g_mm > 3) {
+		double k = S.g_mm / S.g_px;
+
+		S.mm_per_px = S.mm_measured ? 0.5 * S.mm_per_px + 0.5 * k : k;
+		S.mm_measured = true;
+	}
+	S.g_mm = S.g_px = 0;
+
+	coast = mo_lift(&S.mo, lift_t, &S.cfg) && out_contacts() == 2;
+	S.flick_speed = hypot(S.mo.vx, S.mo.vy);
+	note_lift(S.mo.last_speed, coast, lift_t);
+	if (coast) {
+		if (S.cfg.debug)
+			printf("flick: %.0f px/s (v %.0f, h %.0f), time constant %.0f ms, about %.0f ms in all, %.3f mm/px\n",
+			       S.flick_speed, S.mo.vy, S.mo.vx, S.mo.tau * 1000.0,
+			       S.mo.tau * 1000.0 * log(fmax(S.flick_speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)),
+			       S.mm_per_px);
+		start_coast();
+	} else {
+		if (S.cfg.debug)
+			printf("lift: %.0f px/s, no coast (%s)\n", S.mo.last_speed, mo_reason_text(S.mo.reason));
+		S.vs = V_PASS;
+		resync();
+	}
+}
+
+/* ---- libinput, reading the virtual touchpad the way the compositor does ------------- */
+
+static int open_restricted(const char *path, int flags, void *user)
+{
+	int fd = open(path, flags | O_CLOEXEC);
+
+	return fd < 0 ? -errno : fd;
+}
+
+static void close_restricted(int fd, void *user)
+{
+	close(fd);
+}
+
+static const struct libinput_interface iface = { open_restricted, close_restricted };
 
 static void handle_libinput(void)
 {
 	struct libinput_event *ev;
 
+	if (!S.li)
+		return;
 	libinput_dispatch(S.li);
 	while ((ev = libinput_get_event(S.li))) {
 		enum libinput_event_type type = libinput_event_get_type(ev);
 
-		switch (type) {
-		case LIBINPUT_EVENT_POINTER_SCROLL_FINGER: {
+		if (type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER) {
 			struct libinput_event_pointer *p = libinput_event_get_pointer_event(ev);
 			double t = libinput_event_pointer_get_time_usec(p) / 1000.0, dx = 0, dy = 0;
-			bool has_v = libinput_event_pointer_has_axis(p, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
-			bool has_h = libinput_event_pointer_has_axis(p, LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL);
+			bool ours = S.vs == V_COAST || S.vs == V_SETTLE;
 
-			if (has_v)
+			if (libinput_event_pointer_has_axis(p, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL))
 				dy = libinput_event_pointer_get_scroll_value(p, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
-			if (has_h)
+			if (libinput_event_pointer_has_axis(p, LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL))
 				dx = libinput_event_pointer_get_scroll_value(p, LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL);
 			if (dx == 0 && dy == 0) {
-				/* Zero on every axis it reports: the fingers lifted. */
-				if (S.ticking)
-					stop_ticking();
-				if (mo_lift(&S.mo, t, &S.cfg)) {
-					S.flick_speed = hypot(S.mo.vx, S.mo.vy);
-					note_lift(S.mo.last_speed, true, t);
-					if (S.cfg.debug)
-						printf("flick: %.0f px/s (v %.0f, h %.0f), time constant %.0f ms, about %.0f ms in all\n", S.flick_speed,
-						       S.mo.vy, S.mo.vx, S.mo.tau * 1000.0,
-						       S.mo.tau * 1000.0 * log(fmax(S.flick_speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)));
-					start_coast();
-				} else {
-					note_lift(S.mo.last_speed, false, t);
-					if (S.cfg.debug)
-						printf("lift: %.0f px/s, no coast (%s)\n", S.mo.last_speed, mo_reason_text(S.mo.reason));
-				}
-			} else {
-				if (S.ticking)
-					cancel("scrolling again");
-				/* Into pixels, the way the compositor scales this touchpad. */
+				/* The scroll ended without us: a third finger, say. Start over. */
+				if (!ours && S.vs == V_PASS && S.scroll_active)
+					mo_cancel(&S.mo);
+				S.scroll_active = false;
+			} else if (!ours) {
+				bool was = S.scroll_active;
+
+				S.scroll_active = true;
 				mo_feed(&S.mo, t, dx * S.cfg.touchpad_scroll_factor, dy * S.cfg.touchpad_scroll_factor);
 				note_scroll_event();
 				S.last_step_t = t;
 				S.step_raw = hypot(dx, dy);
 				S.step_px = S.step_raw * S.cfg.touchpad_scroll_factor;
+				if (was)
+					S.g_px += S.step_px;
 				if (!S.g_active) {
 					S.g_active = true;
 					S.g_start_t = t;
@@ -475,63 +780,381 @@ static void handle_libinput(void)
 					if (now_speed > S.peak)
 						S.peak = now_speed;
 				}
+			} else {
+				S.scroll_active = true;
 			}
-			break;
-		}
-		case LIBINPUT_EVENT_DEVICE_ADDED: {
-			/* The values must be the plain ones whatever libinput defaults to for this pad:
-			 * the compositor applies natural scrolling itself, and the coast works out the
-			 * direction from that setting. */
+		} else if (type == LIBINPUT_EVENT_DEVICE_ADDED) {
+			/* The plain values, whatever libinput defaults to here: the glide works in
+			 * the fingers' own directions, and the compositor applies natural scrolling. */
 			struct libinput_device *dev = libinput_event_get_device(ev);
 
-			if (libinput_device_config_scroll_has_natural_scroll(dev)) {
-				int was = libinput_device_config_scroll_get_natural_scroll_enabled(dev);
-
+			if (libinput_device_config_scroll_has_natural_scroll(dev))
 				libinput_device_config_scroll_set_natural_scroll_enabled(dev, 0);
-				printf("%s: natural scrolling was %s in libinput, now off here\n", libinput_device_get_name(dev),
-				       was ? "on" : "off");
-			}
-			break;
-		}
-		case LIBINPUT_EVENT_POINTER_MOTION:
-		case LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE:
-		case LIBINPUT_EVENT_POINTER_BUTTON:
-		case LIBINPUT_EVENT_POINTER_SCROLL_WHEEL:
-		case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS:
-		case LIBINPUT_EVENT_GESTURE_SWIPE_BEGIN:
-		case LIBINPUT_EVENT_GESTURE_PINCH_BEGIN:
-			cancel("other input");
-			break;
-		default:
-			break;
 		}
 		libinput_event_destroy(ev);
 	}
-	write_stats(false);
 }
 
-/* A finger landing stops the coast even before it moves: like putting a hand
- * on a spinning wheel. Reads the touchpad's own events for that. */
-static void handle_touch(int i)
+/* Our libinput reads the virtual touchpad, once udev has set it up. */
+static void attach_libinput(void)
 {
-	struct input_event ie;
-	int rc;
+	const char *node;
 
-	do {
-		rc = libevdev_next_event(S.watches[i].dev, LIBEVDEV_READ_FLAG_NORMAL, &ie);
-		if (rc == LIBEVDEV_READ_STATUS_SYNC) {
-			while (libevdev_next_event(S.watches[i].dev, LIBEVDEV_READ_FLAG_SYNC, &ie) == LIBEVDEV_READ_STATUS_SYNC)
-				;
+	if (S.li_dev || !S.ui || now_ms() < S.li_retry_at)
+		return;
+	node = libevdev_uinput_get_devnode(S.ui);
+	if (node)
+		S.li_dev = libinput_path_add_device(S.li, node);
+	if (S.li_dev) {
+		libinput_device_ref(S.li_dev);
+		printf("watching %s through libinput\n", node);
+	} else {
+		S.li_retry_at = now_ms() + 250;
+	}
+}
+
+/* ---- Devices ------------------------------------------------------------------------ */
+
+static bool is_touchpad(struct libevdev *dev)
+{
+	return libevdev_has_event_code(dev, EV_ABS, ABS_MT_POSITION_X) &&
+	       libevdev_has_event_code(dev, EV_ABS, ABS_MT_POSITION_Y) &&
+	       libevdev_has_event_code(dev, EV_ABS, ABS_MT_TRACKING_ID) &&
+	       libevdev_has_event_code(dev, EV_KEY, BTN_TOOL_FINGER) &&
+	       libevdev_has_property(dev, INPUT_PROP_POINTER) && !libevdev_has_property(dev, INPUT_PROP_DIRECT) &&
+	       !has_suffix(libevdev_get_name(dev), CLONE_SUFFIX);
+}
+
+static bool is_external(struct libevdev *dev)
+{
+	int bus = libevdev_get_id_bustype(dev);
+
+	return bus == BUS_USB || bus == BUS_BLUETOOTH;
+}
+
+/* The best touchpad to sit on: palm rejection's virtual one, else the built-in one, else any.
+ * 0 is none. */
+static int rank(struct libevdev *dev)
+{
+	if (!is_touchpad(dev))
+		return 0;
+	if (has_suffix(libevdev_get_name(dev), PALM_SUFFIX))
+		return 3;
+	return is_external(dev) ? 1 : 2;
+}
+
+static int best_touchpad(char *path_out, size_t n, bool list)
+{
+	struct dirent **names;
+	int count = scandir("/dev/input", &names, NULL, versionsort), best = 0;
+
+	for (int i = 0; i < count; i++) {
+		char path[64];
+		struct libevdev *dev = NULL;
+		int fd, r;
+
+		if (strncmp(names[i]->d_name, "event", 5) || strlen(names[i]->d_name) > 40) {
+			free(names[i]);
 			continue;
 		}
-		if (rc == LIBEVDEV_READ_STATUS_SUCCESS && ie.type == EV_KEY && ie.value == 1 &&
-		    (ie.code == BTN_TOUCH || ie.code == BTN_TOOL_FINGER || ie.code == BTN_TOOL_DOUBLETAP ||
-		     ie.code == BTN_TOOL_TRIPLETAP || ie.code == BTN_TOOL_QUADTAP))
-			cancel("finger down");
-	} while (rc == LIBEVDEV_READ_STATUS_SUCCESS || rc == LIBEVDEV_READ_STATUS_SYNC);
-	if (rc != -EAGAIN) { /* the device went away */
-		printf("lost %s\n", S.watches[i].path);
-		drop_watch(i);
+		snprintf(path, sizeof(path), "/dev/input/%.40s", names[i]->d_name);
+		free(names[i]);
+		if (S.up && !strcmp(path, S.up_path)) {
+			r = S.up_palm ? 3 : is_external(S.up) ? 1 : 2;
+			if (r > best) {
+				best = r;
+				snprintf(path_out, n, "%s", path);
+			}
+			continue;
+		}
+		fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		if (libevdev_new_from_fd(fd, &dev) == 0) {
+			r = rank(dev);
+			if (list && r)
+				printf("%s  %s%s\n", path, libevdev_get_name(dev), r == 3 ? "  (preferred)" : "");
+			if (r > best) {
+				best = r;
+				snprintf(path_out, n, "%s", path);
+			}
+			libevdev_free(dev);
+		}
+		close(fd);
+	}
+	if (count > 0)
+		free(names);
+	return best;
+}
+
+static void close_upstream(const char *why)
+{
+	if (!S.up)
+		return;
+	if (S.vs == V_COAST || S.vs == V_SETTLE)
+		lift_virtual();
+	set_ticking(false);
+	S.vs = V_PASS;
+	mo_cancel(&S.mo);
+	if (S.li_dev) {
+		libinput_path_remove_device(S.li_dev);
+		libinput_device_unref(S.li_dev);
+		S.li_dev = NULL;
+		handle_libinput();
+	}
+	if (S.ui)
+		libevdev_uinput_destroy(S.ui);
+	S.ui = NULL;
+	libevdev_grab(S.up, LIBEVDEV_UNGRAB);
+	libevdev_free(S.up);
+	close(S.up_fd);
+	if (S.up_palm)
+		S.palm_seen_at = now_ms();
+	printf("let go of %s (%s)\n", S.up_name, why);
+	S.up = NULL;
+	S.up_fd = -1;
+	S.scroll_active = false;
+}
+
+/* The virtual touchpad: the touchpad as it is, with room_mm more surface on every side. The
+ * name keeps the original as a prefix, so libinput's quirks for it still apply. */
+static int create_clone(void)
+{
+	struct libevdev *proto = libevdev_new();
+	const struct input_absinfo *ax = libevdev_get_abs_info(S.up, ABS_MT_POSITION_X);
+	const struct input_absinfo *ay = libevdev_get_abs_info(S.up, ABS_MT_POSITION_Y);
+	int rc, room_x, room_y;
+
+	S.res_x = ax->resolution > 0 ? ax->resolution : (ax->maximum - ax->minimum) / 100.0;
+	S.res_y = ay->resolution > 0 ? ay->resolution : (ay->maximum - ay->minimum) / 100.0;
+	if (S.res_x <= 0)
+		S.res_x = 1;
+	if (S.res_y <= 0)
+		S.res_y = 1;
+	room_x = (int)fmin(S.cfg.room_mm * S.res_x, INT_MAX / 4);
+	room_y = (int)fmin(S.cfg.room_mm * S.res_y, INT_MAX / 4);
+	S.min_x = ax->minimum - room_x;
+	S.max_x = ax->maximum + room_x;
+	S.min_y = ay->minimum - room_y;
+	S.max_y = ay->maximum + room_y;
+
+	snprintf(S.ui_name, sizeof(S.ui_name), "%s%s", S.up_name, CLONE_SUFFIX);
+	libevdev_set_name(proto, S.ui_name);
+	libevdev_set_id_bustype(proto, libevdev_get_id_bustype(S.up));
+	libevdev_set_id_vendor(proto, libevdev_get_id_vendor(S.up));
+	libevdev_set_id_product(proto, libevdev_get_id_product(S.up));
+	libevdev_set_id_version(proto, libevdev_get_id_version(S.up));
+	for (unsigned p = 0; p <= INPUT_PROP_MAX; p++)
+		if (libevdev_has_property(S.up, p))
+			libevdev_enable_property(proto, p);
+	for (unsigned type = EV_KEY; type < EV_MAX; type++) {
+		int max;
+
+		if (type == EV_REP || !libevdev_has_event_type(S.up, type))
+			continue;
+		max = libevdev_event_type_get_max(type);
+		for (int code = 0; code <= max; code++) {
+			struct input_absinfo a;
+
+			if (!libevdev_has_event_code(S.up, type, code))
+				continue;
+			if (type != EV_ABS) {
+				libevdev_enable_event_code(proto, type, code, NULL);
+				continue;
+			}
+			a = *libevdev_get_abs_info(S.up, code);
+			if (code == ABS_MT_POSITION_X || code == ABS_X) {
+				a.minimum = S.min_x;
+				a.maximum = S.max_x;
+				a.resolution = (int)lround(S.res_x);
+			} else if (code == ABS_MT_POSITION_Y || code == ABS_Y) {
+				a.minimum = S.min_y;
+				a.maximum = S.max_y;
+				a.resolution = (int)lround(S.res_y);
+			}
+			libevdev_enable_event_code(proto, type, code, &a);
+		}
+	}
+	rc = libevdev_uinput_create_from_device(proto, LIBEVDEV_UINPUT_OPEN_MANAGED, &S.ui);
+	libevdev_free(proto);
+	if (rc < 0) {
+		fprintf(stderr, "cannot create the virtual touchpad: %s\n", strerror(-rc));
+		S.ui = NULL;
+		return -1;
+	}
+	/* A new device shows nothing: no contacts, nothing pressed. */
+	memset(S.o_mt, 0, sizeof(S.o_mt));
+	for (int s = 0; s < MAX_SLOTS; s++)
+		S.o_mt[s][ABS_MT_TRACKING_ID - ABS_MT_SLOT] = -1;
+	memset(S.o_abs, 0, sizeof(S.o_abs));
+	memset(S.o_key, 0, sizeof(S.o_key));
+	S.o_slot = 0;
+	S.o_msc = 0;
+	S.o_msc_at = now_ms();
+	S.li_retry_at = now_ms() + 150; /* give udev a moment to set it up */
+	printf("virtual touchpad: %s (%s), %.0f x %.0f mm with the room around it\n", S.ui_name,
+	       libevdev_uinput_get_devnode(S.ui), (S.max_x - S.min_x) / S.res_x, (S.max_y - S.min_y) / S.res_y);
+	return 0;
+}
+
+static bool open_upstream(const char *path)
+{
+	struct libevdev *dev = NULL;
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		return false;
+	if (libevdev_new_from_fd(fd, &dev) < 0 || !rank(dev)) {
+		libevdev_free(dev);
+		close(fd);
+		return false;
+	}
+	if (libevdev_get_num_slots(dev) <= 0 || libevdev_get_num_slots(dev) > MAX_SLOTS) {
+		fprintf(stderr, "%s: unsupported slot count %d\n", path, libevdev_get_num_slots(dev));
+		libevdev_free(dev);
+		close(fd);
+		return false;
+	}
+	if (libevdev_grab(dev, LIBEVDEV_GRAB) < 0) {
+		/* Someone else has it, like palm rejection does with the real one. */
+		libevdev_free(dev);
+		close(fd);
+		return false;
+	}
+	libevdev_set_clock_id(dev, CLOCK_MONOTONIC);
+	S.up = dev;
+	S.up_fd = fd;
+	snprintf(S.up_path, sizeof(S.up_path), "%s", path);
+	snprintf(S.up_name, sizeof(S.up_name), "%s", libevdev_get_name(dev));
+	S.up_palm = has_suffix(S.up_name, PALM_SUFFIX);
+	S.nslots = libevdev_get_num_slots(dev);
+	S.has_msc = libevdev_has_event_code(dev, EV_MSC, MSC_TIMESTAMP);
+	S.size_code = libevdev_has_event_code(dev, EV_ABS, ABS_MT_TOUCH_MAJOR) ? ABS_MT_TOUCH_MAJOR
+		      : libevdev_has_event_code(dev, EV_ABS, ABS_MT_PRESSURE) ? ABS_MT_PRESSURE
+									     : 0;
+	for (int s = 0; s < MAX_SLOTS; s++)
+		S.size_tid[s] = -1;
+	S.nfb = 0;
+	S.vs = V_PASS;
+	S.scroll_active = false;
+	if (create_clone() < 0) {
+		libevdev_grab(dev, LIBEVDEV_UNGRAB);
+		libevdev_free(dev);
+		close(fd);
+		S.up = NULL;
+		S.up_fd = -1;
+		return false;
+	}
+	printf("touchpad: %s (%s)\n", S.up_name, path);
+	resync(); /* fingers already down when we start */
+	return true;
+}
+
+/* Sit on the best touchpad there is. Moves up to palm rejection's when it appears, but only
+ * while nothing is touching. */
+static void scan(void)
+{
+	char path[64] = "";
+	int best = best_touchpad(path, sizeof(path), false);
+	int have = S.up ? (S.up_palm ? 3 : is_external(S.up) ? 1 : 2) : 0;
+
+	if (best == 3)
+		S.palm_seen_at = now_ms();
+	if (!best || best <= have)
+		return;
+	if (best < 3 && now_ms() - S.palm_seen_at < PALM_WAIT_MS)
+		return; /* palm rejection may be on its way back; leave it the real touchpad */
+	if (S.up) {
+		if (S.vs != V_PASS || out_contacts() || real_contacts())
+			return;
+		close_upstream("a better one appeared");
+	}
+	open_upstream(path);
+}
+
+/* ---- Reading the touchpad ----------------------------------------------------------- */
+
+static void process_frame(void)
+{
+	int real = real_contacts();
+	bool lifting = track_lifting();
+
+	switch (S.vs) {
+	case V_PASS:
+		/* See libinput's view of everything before this frame. */
+		handle_libinput();
+		if (S.cfg.enabled && S.scroll_active && S.li_dev && out_contacts() == 2 && (real < 2 || lifting) &&
+		    !S.o_key[BTN_LEFT]) {
+			/* The end of a two-finger scroll: hold the lift back. */
+			S.vs = V_HOLD;
+			S.hold_since = now_ms();
+			if (real == 0)
+				decide();
+			break;
+		}
+		forward_frame();
+		break;
+	case V_HOLD:
+		if (real == 0) {
+			decide();
+		} else if (real >= 2 && !lifting) {
+			/* The fingers pressed on again: just scrolling on. */
+			S.vs = V_PASS;
+			resync();
+		}
+		break;
+	case V_COAST:
+		if (real > 0 && now_ms() - S.coast_started >= CANCEL_GUARD_MS) {
+			/* Like a hand on a spinning wheel: it stops now. */
+			begin_settle(SETTLE_CANCEL, "stopped by a touch");
+		}
+		break;
+	case V_SETTLE:
+		if (real > 0 && S.why == SETTLE_WRAP) {
+			S.why = SETTLE_CANCEL;
+			mo_stop(&S.mo);
+		}
+		break;
+	}
+	S.nfb = 0;
+}
+
+static void handle_up_event(const struct input_event *e)
+{
+	if (e->type == EV_SYN && e->code == SYN_REPORT) {
+		process_frame();
+		return;
+	}
+	if (S.nfb < FB_MAX)
+		S.fb[S.nfb++] = *e;
+}
+
+/* Returns -1 when the touchpad went away. */
+static int read_upstream(void)
+{
+	struct input_event e;
+	int rc;
+
+	for (;;) {
+		rc = libevdev_next_event(S.up, LIBEVDEV_READ_FLAG_NORMAL, &e);
+		if (rc == LIBEVDEV_READ_STATUS_SYNC) {
+			/* Events were dropped: libevdev catches its state up, and we copy that over. */
+			while (rc == LIBEVDEV_READ_STATUS_SYNC)
+				rc = libevdev_next_event(S.up, LIBEVDEV_READ_FLAG_SYNC, &e);
+			S.nfb = 0;
+			if (S.vs == V_PASS || S.vs == V_HOLD) {
+				S.vs = V_PASS;
+				resync();
+			}
+			continue;
+		}
+		if (rc == LIBEVDEV_READ_STATUS_SUCCESS) {
+			handle_up_event(&e);
+			continue;
+		}
+		if (rc == -EAGAIN)
+			return 0;
+		return -1;
 	}
 }
 
@@ -540,8 +1163,7 @@ static void handle_touch(int i)
 static int simulate(double speed)
 {
 	struct momentum m;
-	double t = 0, dx, dy, rx = 0, ry = 0, total_units = 0, total_px = 0, elapsed = 0;
-	int hx, hy, notches120 = 0;
+	double t = 0, dx, dy, total_units = 0, total_px = 0, elapsed = 0;
 	double per_step = speed * 0.008;
 
 	mo_init(&m);
@@ -556,37 +1178,40 @@ static int simulate(double speed)
 	while (mo_step(&m, 0.008, &S.cfg, &dx, &dy)) {
 		elapsed += 8;
 		total_units += dy;
-		mo_to_wheel(&S.cfg, dx, dy, &rx, &ry, &hx, &hy);
-		notches120 += hy;
 		if ((int)elapsed % 100 == 0)
 			printf("  %4.0f ms %6.0f  %5.0f px\n", elapsed, hypot(m.vx, m.vy), fabs(total_units * S.cfg.gain));
 	}
 	total_px = fabs(total_units * S.cfg.gain);
-	printf("\nIt coasts for about %.0f ms and moves the page about %.0f px (%.1f wheel notches).\n", elapsed, total_px,
-	       abs(notches120) / 120.0);
+	printf("\nIt coasts for about %.0f ms and moves the page about %.0f px.\n", elapsed, total_px);
 	return 0;
 }
 
 /* ---- Main ------------------------------------------------------------------------ */
 
-static void load_config(bool report)
+/* Returns true when the daemon must restart to apply the change (the room's size). */
+static bool load_config(bool report)
 {
 	struct inertial_config next;
 	int rc = inertial_config_load(S.conf_path, &next, stderr);
+	bool restart;
 
 	if (rc < 0) {
 		fprintf(stderr, "cannot read %s: keeping the settings in use\n", S.conf_path);
-		return;
+		return false;
 	}
 	if (rc > 0)
 		fprintf(stderr, "%d problem(s) in %s; those lines use their defaults\n", rc, S.conf_path);
+	restart = next.room_mm != S.cfg.room_mm;
 	S.cfg = next;
-	if (!S.cfg.enabled)
-		cancel("turned off");
+	if (!S.cfg.enabled && S.vs == V_COAST)
+		begin_settle(SETTLE_CANCEL, "turned off");
 	write_stats(true);
 	if (report)
 		printf("settings reloaded (%s, glide %.0f-%.0f ms, gain %.2f)\n", S.cfg.enabled ? "on" : "off",
 		       S.cfg.glide_min_ms, S.cfg.glide_max_ms, S.cfg.gain);
+	if (restart)
+		printf("room_mm changed; restarting to make the virtual touchpad again\n");
+	return restart;
 }
 
 static void usage(void)
@@ -664,15 +1289,23 @@ int main(int argc, char **argv)
 		inertial_config_load(S.conf_path, &S.cfg, stderr);
 		return simulate(sim_speed);
 	}
-	if (list)
-		return scan_devices(true) ? 0 : 1;
+	if (list) {
+		char path[64];
+
+		return best_touchpad(path, sizeof(path), true) ? 0 : 1;
+	}
 
 	mo_init(&S.mo);
 	inertial_config_load(S.conf_path, &S.cfg, stderr);
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	/* A first guess until the first scroll measures it: libinput's touchpad units are about
+	 * 1/1000 inch, which the compositor's scroll factor turns into pixels. */
+	S.mm_per_px = 25.4 / 1000.0 / fmax(S.cfg.touchpad_scroll_factor, 1e-6);
+	/* At boot palm rejection starts just before us; give its touchpad a moment to appear. */
+	S.palm_seen_at = now_ms() - PALM_WAIT_MS + 2000.0;
 
 	S.li = libinput_path_create_context(&iface, NULL);
-	if (!S.li || create_virtual_mouse() < 0)
+	if (!S.li)
 		return 1;
 	S.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 
@@ -697,21 +1330,24 @@ int main(int argc, char **argv)
 	}
 
 	printf("omarchy-dtp-inertiad started (%s)\n", S.cfg.enabled ? "on" : "off");
-	scan_devices(false);
+	scan();
 	last_scan = now_ms();
 
 	for (;;) {
-		struct pollfd pfd[4 + MAX_WATCH];
-		int n = 0, li_idx, t_idx, s_idx, i_idx, w_idx;
-		/* Look for a touchpad that appeared (or came back from suspend) every few seconds,
-		 * and only then: opening every input device is slow, and doing it on each wake-up
-		 * made libinput report "event processing lagging behind". */
-		double until_scan = SCAN_EVERY_MS - (now_ms() - last_scan);
-		int timeout = until_scan < 0 ? 0 : (int)until_scan + 1;
+		struct pollfd pfd[5];
+		int n = 0, li_idx, t_idx, s_idx, i_idx, u_idx = -1;
+		double until = SCAN_EVERY_MS - (now_ms() - last_scan);
+		int timeout;
 
-		/* The on-screen debugger wants to see things settle, so wake up for it. */
-		if (S.cfg.overlay && timeout > 100)
-			timeout = 100;
+		if (S.vs == V_HOLD)
+			until = fmin(until, S.hold_since + S.cfg.lift_hold_ms - now_ms());
+		if (S.ui && !S.li_dev)
+			until = fmin(until, S.li_retry_at - now_ms());
+		if (S.cfg.overlay)
+			until = fmin(until, 100);
+		if (!S.up)
+			until = fmin(until, 500.0 - (now_ms() - last_scan));
+		timeout = until < 0 ? 0 : (int)until + 1;
 
 		li_idx = n;
 		pfd[n++] = (struct pollfd){ libinput_get_fd(S.li), POLLIN, 0 };
@@ -721,9 +1357,10 @@ int main(int argc, char **argv)
 		pfd[n++] = (struct pollfd){ sfd, POLLIN, 0 };
 		i_idx = n;
 		pfd[n++] = (struct pollfd){ ifd, POLLIN, 0 };
-		w_idx = n;
-		for (int i = 0; i < S.nwatch; i++)
-			pfd[n++] = (struct pollfd){ S.watches[i].fd, POLLIN, 0 };
+		if (S.up) {
+			u_idx = n;
+			pfd[n++] = (struct pollfd){ S.up_fd, POLLIN, 0 };
+		}
 
 		if (poll(pfd, n, timeout) < 0) {
 			if (errno == EINTR)
@@ -734,9 +1371,7 @@ int main(int argc, char **argv)
 			struct signalfd_siginfo si;
 
 			while (read(sfd, &si, sizeof(si)) == sizeof(si)) {
-				if (si.ssi_signo == SIGHUP)
-					load_config(true);
-				else
+				if (si.ssi_signo != SIGHUP || load_config(true))
 					goto out;
 			}
 		}
@@ -747,20 +1382,28 @@ int main(int argc, char **argv)
 			for (char *p = buf; len > 0 && p < buf + len;) {
 				struct inotify_event *ie = (struct inotify_event *)p;
 
-				if (ie->len && !strcmp(ie->name, conf_name))
-					load_config(true);
+				if (ie->len && !strcmp(ie->name, conf_name) && load_config(true))
+					goto out;
 				p += sizeof(*ie) + ie->len;
 			}
+		}
+		if (u_idx >= 0 && (pfd[u_idx].revents & (POLLIN | POLLERR | POLLHUP))) {
+			if (read_upstream() < 0)
+				close_upstream("it went away");
 		}
 		if (pfd[li_idx].revents & POLLIN)
 			handle_libinput();
 		if (pfd[t_idx].revents & POLLIN)
 			tick();
-		for (int i = S.nwatch - 1; i >= 0; i--)
-			if (i + w_idx < n && (pfd[i + w_idx].revents & (POLLIN | POLLERR | POLLHUP)))
-				handle_touch(i);
-		if (now_ms() - last_scan >= SCAN_EVERY_MS) {
-			scan_devices(false);
+		if (S.vs == V_HOLD && now_ms() - S.hold_since >= S.cfg.lift_hold_ms) {
+			/* One finger stayed down: not the end of a scroll after all. */
+			S.vs = V_PASS;
+			mo_cancel(&S.mo);
+			resync();
+		}
+		attach_libinput();
+		if (now_ms() - last_scan >= (S.up ? SCAN_EVERY_MS : 500.0)) {
+			scan();
 			last_scan = now_ms();
 		}
 		write_stats(false);
@@ -768,8 +1411,7 @@ int main(int argc, char **argv)
 out:
 	if (S.stats_written)
 		unlink(S.stats_path);
-	cancel("stopping");
+	close_upstream("stopping");
 	libinput_unref(S.li);
-	libevdev_uinput_destroy(S.ui);
 	return 0;
 }

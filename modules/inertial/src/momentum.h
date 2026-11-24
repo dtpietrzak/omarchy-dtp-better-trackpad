@@ -47,6 +47,15 @@ struct inertial_config {
 	bool reverse;
 	double mouse_scroll_factor;
 	bool mouse_natural;
+	/* The virtual fingers. The coast is the two fingers carrying on after they lift, on a
+	 * virtual touchpad with room_mm of extra surface on every side, so a long glide rarely
+	 * runs off the edge. When one finger lifts first, wait this long for the other. */
+	double room_mm;
+	double lift_hold_ms;
+	/* Before the virtual fingers lift mid-glide (stopped by a touch, or picked up at the edge
+	 * of the room), they hold still this long, then make one tiny movement, so apps that
+	 * coast on their own see the scroll ending at rest and don't fling. */
+	double settle_ms;
 };
 
 void inertial_config_defaults(struct inertial_config *cfg);

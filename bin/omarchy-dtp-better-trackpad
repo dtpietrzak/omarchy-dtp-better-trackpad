@@ -59,7 +59,9 @@ case ${1:-status} in
         printf '%-16s %s\n' "$name" "not found ($cmd is missing; run install.sh again)"
         continue
       fi
-      printf '%-16s %s\n' "$name" "$("$cmd" status 2>/dev/null | head -n 1 || echo "no status")"
+      # Read it all before cutting it to one line: a pipe closed early would fail the pipeline.
+      out=$("$cmd" status 2>/dev/null) || true
+      printf '%-16s %s\n' "$name" "${out%%$'\n'*}"
     done
     ;;
   -*)

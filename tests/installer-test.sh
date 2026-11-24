@@ -101,7 +101,7 @@ check "registering twice lists it once" '[[ $(sort "$reg" | tr "\n" " ") == "alp
 # The command passes everything after a module's name to that module's own command.
 cat >"$tmp/prefix/bin/omarchy-dtp-alpha" <<'CMD'
 #!/usr/bin/env bash
-if [[ ${1:-} == status ]]; then echo "Alpha: on"; echo "more lines"; else echo "alpha got: $*"; fi
+if [[ ${1:-} == status ]]; then echo "Alpha: on"; seq 1 20000; else echo "alpha got: $*"; fi
 CMD
 chmod +x "$tmp/prefix/bin/omarchy-dtp-alpha"
 export BETTER_TRACKPAD_REGISTRY="$reg"
@@ -110,7 +110,7 @@ export PATH="$tmp/prefix/bin:$PATH"
 out=$("$BT" alpha set gain 1.3)
 check "a module's command gets the rest of the line" '[[ $out == "alpha got: set gain 1.3" ]]'
 out=$("$BT" status)
-check "status shows each module's first status line" 'grep -q "^alpha .*Alpha: on" <<<"$out" && ! grep -q "more lines" <<<"$out"'
+check "status shows each module's first status line, once" '[[ $(grep -c "^alpha " <<<"$out") == 1 ]] && grep -q "^alpha .*Alpha: on" <<<"$out" && ! grep -q "20000" <<<"$out"'
 check "status notices a module whose command is missing" 'grep -q "^zeta .*not found" <<<"$out"'
 check "list prints the installed modules" '[[ $("$BT" list | sort | tr "\n" " ") == "alpha zeta " ]]'
 check "an unknown module is an error" '! "$BT" nope >/dev/null 2>&1'

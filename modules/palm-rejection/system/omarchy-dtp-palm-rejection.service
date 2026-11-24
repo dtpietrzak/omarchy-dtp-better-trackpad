@@ -1,6 +1,6 @@
 [Unit]
 Description=Apple-style trackpad palm rejection
-Documentation=https://github.com/dtpietrzak/omarchy-dtp-palm-rejection
+Documentation=https://github.com/dtpietrzak/omarchy-dtp-better-trackpad
 # Keep retrying: the trackpad can appear a moment after boot or resume.
 StartLimitIntervalSec=0
 

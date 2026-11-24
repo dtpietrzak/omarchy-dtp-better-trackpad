@@ -1,0 +1,8 @@
+# What the installer shows and checks for this module. See "Adding a module" in the README.
+NAME=palm-rejection
+TITLE="Palm rejection"
+DESCRIPTION="Apple-style palm rejection: ignores a resting palm but not the finger beside it."
+ORDER=10
+# Installed when this systemd unit is installed.
+SERVICE=omarchy-dtp-palm-rejection.service
+COMMAND=omarchy-dtp-palm-rejection

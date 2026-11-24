@@ -1,0 +1,8 @@
+# What the installer shows and checks for this module. See "Adding a module" in the README.
+NAME=inertial
+TITLE="Inertial scrolling"
+DESCRIPTION="Momentum for two-finger scrolling: it keeps gliding after your fingers lift, in every app."
+ORDER=20
+# Installed when this systemd unit is installed.
+SERVICE=omarchy-dtp-inertial.service
+COMMAND=omarchy-dtp-inertial

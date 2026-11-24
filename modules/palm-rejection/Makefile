@@ -17,7 +17,7 @@ $(BIN): src/palm-rejectiond.c src/classifier.c src/config.c src/classifier.h src
 $(TEST): tests/test_classifier.c src/classifier.c src/config.c src/classifier.h src/config.h | build
 	$(CC) $(CFLAGS) -o $@ tests/test_classifier.c src/classifier.c src/config.c -lm
 
-test: $(TEST)
+test: $(TEST) $(BIN)
 	./$(TEST)
 	bash tests/cli-test.sh
 

@@ -1,4 +1,4 @@
-# omarchy-dtp-palm-rejection
+# Palm rejection (a module of omarchy-dtp-better-trackpad)
 
 Apple-style palm rejection for MacBook trackpads on Omarchy (Asahi Linux, Hyprland).
 
@@ -40,10 +40,12 @@ If the daemon stops or crashes, the kernel gives the real trackpad back and it w
 
 ## Install
 
+This is a module of [omarchy-dtp-better-trackpad](../../README.md). From its folder:
+
 ```bash
-git clone https://github.com/dtpietrzak/omarchy-dtp-palm-rejection.git
-cd omarchy-dtp-palm-rejection
-./install.sh
+git clone https://github.com/dtpietrzak/omarchy-dtp-better-trackpad.git
+cd omarchy-dtp-better-trackpad
+./install.sh palm-rejection      # or ./install.sh and choose from the list
 ```
 
 It builds the daemon, runs the tests, and installs (with sudo):

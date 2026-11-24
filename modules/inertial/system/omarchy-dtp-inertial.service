@@ -1,6 +1,6 @@
 [Unit]
 Description=Momentum for two-finger touchpad scrolling
-Documentation=https://github.com/dtpietrzak/omarchy-dtp-inertial
+Documentation=https://github.com/dtpietrzak/omarchy-dtp-better-trackpad
 # The virtual trackpad from palm rejection, when that is installed, is the one Hyprland uses.
 After=omarchy-dtp-palm-rejection.service
 # Keep retrying: the trackpad can appear a moment after boot or resume.

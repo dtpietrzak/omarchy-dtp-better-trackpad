@@ -1,4 +1,4 @@
-# omarchy-dtp-inertial
+# Inertial scrolling (a module of omarchy-dtp-better-trackpad)
 
 Momentum for two-finger touchpad scrolling on Omarchy, for every app at once.
 
@@ -13,7 +13,7 @@ A small daemon watches the touchpad the way Hyprland does (through libinput, so 
 - It keeps scrolling through a virtual mouse wheel until the glide runs out. Every app handles that like any mouse wheel.
 - Touching the touchpad, moving the pointer, or scrolling again stops it at once.
 
-It never grabs or changes the real touchpad. If it stops, scrolling is exactly as stock. It follows whichever touchpad Hyprland uses, including the virtual one from [omarchy-dtp-palm-rejection](https://github.com/dtpietrzak/omarchy-dtp-palm-rejection).
+It never grabs or changes the real touchpad. If it stops, scrolling is exactly as stock. It follows whichever touchpad Hyprland uses, including the virtual one from the [palm-rejection module](../palm-rejection/README.md).
 
 Apps get the coasting as wheel scrolling, not as touchpad scrolling. That is smooth in modern toolkits (GTK 4, Qt 6, Chromium, Firefox) because the wheel events are high-resolution, but how far one notch scrolls is each app's own choice. See Tuning.
 
@@ -25,10 +25,12 @@ Apps get the coasting as wheel scrolling, not as touchpad scrolling. That is smo
 
 ## Install
 
+This is a module of [omarchy-dtp-better-trackpad](../../README.md). From its folder:
+
 ```bash
-git clone https://github.com/dtpietrzak/omarchy-dtp-inertial.git
-cd omarchy-dtp-inertial
-./install.sh
+git clone https://github.com/dtpietrzak/omarchy-dtp-better-trackpad.git
+cd omarchy-dtp-better-trackpad
+./install.sh inertial            # or ./install.sh and choose from the list
 ```
 
 It builds the daemon, runs the tests, and installs (with sudo):

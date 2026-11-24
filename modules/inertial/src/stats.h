@@ -26,6 +26,10 @@ struct inertial_stats {
 		double speed;       /* release speed, px/s */
 		double peak;        /* the fastest that scroll went, px/s */
 		double gap_ms;      /* from the last scroll step to the lift being reported */
+		double duration_ms; /* how long the scroll lasted, first step to last */
+		int steps;          /* how many scroll steps it was */
+		double scrolled_px; /* how far the fingers scrolled the page in all (the length of the path) */
+		double avg_speed;   /* scrolled_px over duration_ms, px/s */
 		const char *reason; /* why it did or did not coast */
 		int wheel_dir;      /* the way the coast is sent: +1 wheel up (page scrolls up), -1 wheel down, 0 none */
 		int finger_dir;     /* the way the fingers were going: +1 up, -1 down, 0 none */
@@ -42,8 +46,18 @@ struct inertial_stats {
 		long wheel_units;   /* high-resolution wheel units sent so far */
 	} coast;
 
+	/* The scroll in progress, while the fingers are down. */
 	struct {
-		double speed;
+		double duration_ms;
+		int steps;
+		double scrolled_px;
+	} current;
+
+	struct {
+		double speed;       /* release speed */
+		double peak;
+		double duration_ms;
+		double scrolled_px;
 		bool coasted;
 	} history[STATS_HISTORY]; /* newest first */
 	int nhistory;

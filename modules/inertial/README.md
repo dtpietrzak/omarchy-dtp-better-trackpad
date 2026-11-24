@@ -73,7 +73,7 @@ omarchy-dtp-inertial debug on     # a panel appears in the top-right corner
 omarchy-dtp-inertial debug off
 ```
 
-While you scroll it shows, live: the state (idle, scrolling or coasting); your finger speed against the `min_velocity` and `max_velocity` marks; the touchpad events a second; and for the last lift its release speed, whether it coasts, the time constant it got, where it sits on the glide line (0% is the gentlest flick that coasts, 100% the hardest) and how far it moved the page. While coasting it adds the current speed, the time and the distance so far. At the bottom are the settings in force and your last few release speeds, green when they coasted.
+While you scroll it shows the scroll in progress, live, and when you lift it keeps a summary of that whole scroll on screen until the next one starts (a light flick is over too fast to read as it happens), with the recent scrolls listed under it. Live: the state (idle, scrolling or coasting); your finger speed against the `min_velocity` and `max_velocity` marks; the touchpad events a second; and for the last lift its release speed, whether it coasts, the time constant it got, where it sits on the glide line (0% is the gentlest flick that coasts, 100% the hardest) and how far it moved the page. While coasting it adds the current speed, the time and the distance so far. At the bottom are the settings in force and your last few release speeds, green when they coasted.
 
 It is a small click-through panel drawn by Quickshell, and it only reads numbers the daemon writes to `/run/omarchy-dtp-inertial/stats.json` while `overlay = yes`. It never touches the scrolling. If the panel says "no data" or "stale", the daemon isn't running or is an older version: run `install.sh` again.
 

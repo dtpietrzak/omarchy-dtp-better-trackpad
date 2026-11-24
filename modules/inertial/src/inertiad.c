@@ -75,6 +75,10 @@ static struct {
 	double last_scroll_ms;       /* daemon clock, when the fingers last scrolled */
 	double last_step_t;          /* libinput clock, time of the last scroll step */
 	double step_raw, step_px, peak;
+	/* the scroll in progress */
+	bool g_active;
+	double g_start_t, g_path_px;
+	int g_steps;
 	double ev_times[EV_RING];
 	int ev_head;
 	double coast_started;
@@ -263,12 +267,22 @@ static void note_lift(double speed, bool coasted, double lift_t)
 		st->last.wheel_dir = S.cfg.reverse ? -wheel : wheel;
 	}
 	st->last.gap_ms = S.last_step_t > 0 ? lift_t - S.last_step_t : 0;
+	/* The whole gesture, kept on screen until the next one starts: a light flick is over too
+	 * quickly to read while it happens. */
+	st->last.duration_ms = S.g_active ? S.last_step_t - S.g_start_t : 0;
+	st->last.steps = S.g_active ? S.g_steps : 0;
+	st->last.scrolled_px = S.g_active ? S.g_path_px : 0;
+	st->last.avg_speed = st->last.duration_ms > 0 ? st->last.scrolled_px / (st->last.duration_ms / 1000.0) : 0;
+	S.g_active = false;
 	S.peak = 0;
 	st->last.tau_ms = coasted ? S.mo.tau * 1000.0 : 0;
 	st->last.total_ms = coasted ? S.mo.tau * 1000.0 * log(fmax(speed, 1.0) / fmax(S.cfg.stop_velocity, 1e-6)) : 0;
 	st->last.distance_px = 0;
 	memmove(&st->history[1], &st->history[0], sizeof(st->history[0]) * (STATS_HISTORY - 1));
 	st->history[0].speed = speed;
+	st->history[0].peak = st->last.peak;
+	st->history[0].duration_ms = st->last.duration_ms;
+	st->history[0].scrolled_px = st->last.scrolled_px;
 	st->history[0].coasted = coasted;
 	if (st->nhistory < STATS_HISTORY)
 		st->nhistory++;
@@ -304,6 +318,11 @@ static void write_stats(bool force)
 	st.step_raw = S.step_raw;
 	st.step_px = S.step_px;
 	st.peak_speed = S.peak;
+	if (S.g_active) {
+		st.current.duration_ms = S.last_step_t - S.g_start_t;
+		st.current.steps = S.g_steps;
+		st.current.scrolled_px = S.g_path_px;
+	}
 	if (S.ticking) {
 		st.coast.speed = hypot(S.mo.vx, S.mo.vy);
 		st.coast.elapsed_ms = t - S.coast_started;
@@ -442,6 +461,14 @@ static void handle_libinput(void)
 				S.last_step_t = t;
 				S.step_raw = hypot(dx, dy);
 				S.step_px = S.step_raw * S.cfg.touchpad_scroll_factor;
+				if (!S.g_active) {
+					S.g_active = true;
+					S.g_start_t = t;
+					S.g_steps = 0;
+					S.g_path_px = 0;
+				}
+				S.g_steps++;
+				S.g_path_px += S.step_px;
 				{
 					double now_speed = mo_current_speed(&S.mo, &S.cfg);
 

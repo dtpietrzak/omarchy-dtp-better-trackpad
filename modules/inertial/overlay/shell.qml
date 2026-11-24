@@ -8,6 +8,10 @@ import Quickshell.Wayland
 // daemon writes while `overlay = yes` and never touches the scrolling itself. Clicks
 // go straight through it.
 //
+// A light flick is over in a fraction of a second, so the summary of the last whole
+// scroll stays on screen until the next one starts, and the recent ones are listed
+// under it.
+//
 // Start it with `omarchy-dtp-inertial debug on`, stop it with `debug off`.
 ShellRoot {
     id: root
@@ -16,13 +20,17 @@ ShellRoot {
     property var s: null
     property real now: Date.now()
     readonly property bool fresh: s !== null && now - s.at < 2500
+    readonly property bool scrolling: fresh && s.state === "scrolling"
+    readonly property bool coasting: fresh && s.state === "coasting"
     readonly property string mono: "JetBrainsMono Nerd Font"
     readonly property color fg: "#e6e6e6"
     readonly property color dim: "#8a8a93"
-    readonly property color accent: !fresh ? "#f87171" : s.state === "coasting" ? "#22c55e" : s.state === "scrolling" ? "#38bdf8" : "#8a8a93"
+    readonly property color good: "#22c55e"
+    readonly property color accent: !fresh ? "#f87171" : coasting ? good : scrolling ? "#38bdf8" : dim
 
     function fmt(n) { return Math.round(n).toLocaleString(Qt.locale("en_US"), "f", 0) }
     function secs(ms) { return (ms / 1000).toFixed(1) + " s" }
+    function ms(n) { return Math.round(n) + " ms" }
     // Where a release speed lands between the gentlest and the hardest flick, 0 to 1.
     function along(speed) {
         if (!s) return 0
@@ -50,11 +58,27 @@ ShellRoot {
         }
     }
 
+    // One labelled line: a dim label and its value.
+    component Line: Row {
+        property string label
+        property string value
+        property color valueColor: root.fg
+        spacing: 8
+        Text { text: parent.label; color: root.dim; font.family: root.mono; font.pixelSize: 11; width: 74 }
+        Text { text: parent.value; color: parent.valueColor; font.family: root.mono; font.pixelSize: 11 }
+    }
+
+    component Rule: Rectangle {
+        width: parent ? parent.width : 0
+        height: 1
+        color: Qt.rgba(1, 1, 1, 0.1)
+    }
+
     PanelWindow {
         id: win
         anchors { top: true; right: true }
         margins { top: 14; right: 14 }
-        implicitWidth: 292
+        implicitWidth: 330
         implicitHeight: panel.implicitHeight + 24
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
@@ -67,7 +91,7 @@ ShellRoot {
         Rectangle {
             anchors.fill: parent
             radius: 8
-            color: Qt.rgba(0.05, 0.05, 0.07, 0.86)
+            color: Qt.rgba(0.05, 0.05, 0.07, 0.88)
             border.width: 1
             border.color: Qt.rgba(1, 1, 1, 0.12)
 
@@ -102,9 +126,9 @@ ShellRoot {
                                   : "The daemon stopped updating this."
                 }
 
-                Item { width: 1; height: 4; visible: root.fresh }
+                Item { width: 1; height: 2; visible: root.fresh }
 
-                // Live finger speed against the thresholds
+                // The fingers right now, against the thresholds
                 Item {
                     visible: root.fresh
                     width: parent.width
@@ -128,94 +152,93 @@ ShellRoot {
                             width: bar.width * root.along(root.s ? root.s.fingerSpeed : 0)
                             height: parent.height
                             radius: 3
-                            color: root.s && root.s.fingerSpeed >= root.s.settings.minVelocity ? "#22c55e" : "#38bdf8"
+                            color: root.s && root.s.fingerSpeed >= root.s.settings.minVelocity ? root.good : "#38bdf8"
                         }
                     }
                     Text { y: 24; text: "min " + (root.s ? root.fmt(root.s.settings.minVelocity) : ""); color: root.dim; font.family: root.mono; font.pixelSize: 9 }
                     Text { y: 24; anchors.right: parent.right; text: "max " + (root.s ? root.fmt(root.s.settings.maxVelocity) : ""); color: root.dim; font.family: root.mono; font.pixelSize: 9 }
                 }
-
-                Text {
+                Line {
                     visible: root.fresh
-                    color: root.dim
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? "step " + root.s.stepRaw.toFixed(1) + " raw = " + root.s.stepPx.toFixed(1) + " px  ·  " + root.fmt(root.s.eventsPerSecond) + "/s" : ""
-                }
-                Text {
-                    visible: root.fresh && root.s.state === "scrolling"
-                    color: root.dim
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? "peak " + root.fmt(root.s.peakSpeed) + " px/s" : ""
+                    label: "step"
+                    value: root.s ? root.s.stepRaw.toFixed(1) + " raw = " + root.s.stepPx.toFixed(1) + " px  ·  " + root.fmt(root.s.eventsPerSecond) + "/s" : ""
+                    valueColor: root.dim
                 }
 
-                Rectangle { visible: root.fresh; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.1) }
+                Rule { visible: root.fresh }
 
-                // The last lift
-                Text { visible: root.fresh; text: "LAST LIFT"; color: root.dim; font.family: root.mono; font.pixelSize: 10; font.bold: true }
-                Text {
-                    visible: root.fresh && root.s.last.any
+                // The scroll in progress, live while the fingers are down
+                Text { visible: root.scrolling; text: "THIS SCROLL"; color: "#38bdf8"; font.family: root.mono; font.pixelSize: 10; font.bold: true }
+                Line { visible: root.scrolling; label: "time"; value: root.s ? root.ms(root.s.current.durationMs) + "  ·  " + root.s.current.steps + " steps" : "" }
+                Line { visible: root.scrolling; label: "scrolled"; value: root.s ? root.fmt(root.s.current.scrolledPx) + " px" : "" }
+                Line { visible: root.scrolling; label: "peak"; value: root.s ? root.fmt(root.s.peakSpeed) + " px/s" : "" }
+
+                // The last whole scroll: stays until the next one starts
+                Text { visible: root.fresh && !root.scrolling; text: "LAST SCROLL"; color: root.dim; font.family: root.mono; font.pixelSize: 10; font.bold: true }
+                Text { visible: root.fresh && !root.scrolling && !root.s.last.any; text: "none yet"; color: root.dim; font.family: root.mono; font.pixelSize: 11 }
+                Column {
+                    visible: root.fresh && !root.scrolling && root.s.last.any
+                    spacing: 3
                     width: parent.width
-                    textFormat: Text.PlainText
-                    color: root.s && root.s.last.coasted ? "#22c55e" : root.fg
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? root.fmt(root.s.last.speed) + " px/s  → " + (root.s.last.coasted ? "coasts" : "no coast: " + root.s.last.reason) : ""
+                    Line { label: "time"; value: root.s ? root.ms(root.s.last.durationMs) + "  ·  " + root.s.last.steps + " steps" : "" }
+                    Line { label: "scrolled"; value: root.s ? root.fmt(root.s.last.scrolledPx) + " px  ·  avg " + root.fmt(root.s.last.avgSpeed) + " px/s" : "" }
+                    Line { label: "peak"; value: root.s ? root.fmt(root.s.last.peak) + " px/s" : "" }
+                    Line {
+                        label: "release"
+                        value: root.s ? root.fmt(root.s.last.speed) + " px/s  ·  gap " + root.ms(root.s.last.gapMs) : ""
+                        valueColor: root.s && root.s.last.coasted ? root.good : root.fg
+                    }
+                    Line {
+                        label: "result"
+                        value: root.s ? (root.s.last.coasted ? "coasts" : "no coast: " + root.s.last.reason) : ""
+                        valueColor: root.s && root.s.last.coasted ? root.good : "#fbbf24"
+                    }
+                    Line {
+                        visible: root.s && root.s.last.coasted
+                        label: "direction"
+                        // Which way the fingers went and which way the coast is sent. With natural
+                        // scrolling the page should keep going the way the fingers went.
+                        value: root.s ? "fingers " + (root.s.last.fingerDir > 0 ? "↑" : "↓") + " → wheel " + (root.s.last.wheelDir > 0 ? "↑" : "↓") + " (page " + (root.s.last.wheelDir > 0 ? "up" : "down") + ")" : ""
+                    }
+                    Line {
+                        visible: root.s && root.s.last.coasted
+                        label: "glide"
+                        value: root.s ? "tau " + root.secs(root.s.last.tauMs) + " · ~" + root.secs(root.s.last.totalMs) + " · line " + Math.round(root.along(root.s.last.speed) * 100) + "%" : ""
+                    }
                 }
-                Text {
-                    visible: root.fresh && root.s.last.any
-                    color: root.dim
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? "peak " + root.fmt(root.s.last.peak) + "  ·  gap " + root.fmt(root.s.last.gapMs) + " ms" : ""
-                }
-                Text {
-                    visible: root.fresh && root.s.last.any && root.s.last.coasted
-                    color: root.fg
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    // Which way the fingers went and which way the coast is sent. With natural scrolling
-                    // the page should keep going the way the fingers went.
-                    text: root.s ? "fingers " + (root.s.last.fingerDir > 0 ? "↑" : "↓") + "  → sends wheel " + (root.s.last.wheelDir > 0 ? "↑" : "↓") + " (page scrolls " + (root.s.last.wheelDir > 0 ? "up" : "down") + ")" : ""
-                }
-                Text {
-                    visible: root.fresh && root.s.last.any && root.s.last.coasted
-                    color: root.fg
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? "tau " + root.secs(root.s.last.tauMs) + "  ·  ~" + root.secs(root.s.last.totalMs) + " in all" : ""
-                }
-                Text {
-                    visible: root.fresh && root.s.last.any && root.s.last.coasted
-                    color: root.fg
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? "line " + Math.round(root.along(root.s.last.speed) * 100) + "%  ·  " + (root.s.state === "coasting" ? "still moving" : "moved " + root.fmt(root.s.last.distancePx) + " px") : ""
-                }
-                Text { visible: root.fresh && root.s && !root.s.last.any; text: "none yet"; color: root.dim; font.family: root.mono; font.pixelSize: 11 }
 
                 // The coast in progress
-                Rectangle { visible: root.fresh && root.s.state === "coasting"; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.1) }
-                Text { visible: root.fresh && root.s.state === "coasting"; text: "COASTING"; color: "#22c55e"; font.family: root.mono; font.pixelSize: 10; font.bold: true }
+                Text { visible: root.coasting; text: "COASTING"; color: root.good; font.family: root.mono; font.pixelSize: 10; font.bold: true }
+                Line { visible: root.coasting; label: "speed"; value: root.s ? root.fmt(root.s.coast.speed) + " px/s  ·  " + root.secs(root.s.coast.elapsedMs) : "" }
+                Line { visible: root.coasting; label: "moved"; value: root.s ? root.fmt(root.s.coast.distancePx) + " px  ·  " + root.fmt(root.s.coast.wheelUnits) + " wheel" : "" }
+
+                Rule { visible: root.fresh && root.s.history.length > 0 }
+
+                // The recent scrolls, newest first: how long, how far, how fast, and whether it coasted
+                Text { visible: root.fresh && root.s.history.length > 0; text: "RECENT SCROLLS"; color: root.dim; font.family: root.mono; font.pixelSize: 10; font.bold: true }
                 Text {
-                    visible: root.fresh && root.s.state === "coasting"
-                    color: root.fg
+                    visible: root.fresh && root.s.history.length > 0
+                    color: root.dim
                     font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? root.fmt(root.s.coast.speed) + " px/s  ·  " + root.secs(root.s.coast.elapsedMs) : ""
+                    font.pixelSize: 9
+                    text: "  " + "time".padStart(7) + "px".padStart(7) + "peak".padStart(7) + "release".padStart(8)
                 }
-                Text {
-                    visible: root.fresh && root.s.state === "coasting"
-                    color: root.fg
-                    font.family: root.mono
-                    font.pixelSize: 11
-                    text: root.s ? "moved " + root.fmt(root.s.coast.distancePx) + " px  ·  " + root.fmt(root.s.coast.wheelUnits) + " wheel" : ""
+                Repeater {
+                    model: root.s ? root.s.history : []
+                    Text {
+                        required property var modelData
+                        color: modelData.coasted ? root.good : root.dim
+                        font.family: root.mono
+                        font.pixelSize: 10
+                        textFormat: Text.PlainText
+                        text: (modelData.coasted ? "✓ " : "✗ ") + root.ms(modelData.durationMs).padStart(7) + root.fmt(modelData.scrolledPx).padStart(7)
+                              + root.fmt(modelData.peak).padStart(7) + root.fmt(modelData.speed).padStart(8)
+                    }
                 }
 
-                Rectangle { visible: root.fresh; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.1) }
+                Rule { visible: root.fresh }
 
-                // Settings in force
+                // Settings in force and the totals
                 Text {
                     visible: root.fresh
                     width: parent.width
@@ -223,30 +246,7 @@ ShellRoot {
                     color: root.dim
                     font.family: root.mono
                     font.pixelSize: 10
-                    text: root.s ? "glide " + root.fmt(root.s.settings.glideMinMs) + "–" + root.fmt(root.s.settings.glideMaxMs) + " ms  ·  gain " + root.s.settings.gain.toFixed(2) + "  ·  " + (root.s.settings.enabled ? "on" : "OFF") : ""
-                }
-                // The last few release speeds, newest first; green ones coasted
-                Row {
-                    visible: root.fresh && root.s.history.length > 0
-                    spacing: 7
-                    Text { text: "lifts"; color: root.dim; font.family: root.mono; font.pixelSize: 10 }
-                    Repeater {
-                        model: root.s ? root.s.history : []
-                        Text {
-                            required property var modelData
-                            text: root.fmt(modelData.speed)
-                            color: modelData.coasted ? "#22c55e" : root.dim
-                            font.family: root.mono
-                            font.pixelSize: 10
-                        }
-                    }
-                }
-                Text {
-                    visible: root.fresh
-                    color: root.dim
-                    font.family: root.mono
-                    font.pixelSize: 10
-                    text: root.s ? root.s.flicks + " of " + root.s.lifts + " lifts coasted" : ""
+                    text: root.s ? "glide " + root.fmt(root.s.settings.glideMinMs) + "–" + root.fmt(root.s.settings.glideMaxMs) + " ms · gain " + root.s.settings.gain.toFixed(2) + "  ·  " + (root.s.settings.enabled ? "" : "OFF · ") + root.s.flicks + "/" + root.s.lifts + " coasted" : ""
                 }
                 Text {
                     visible: root.fresh

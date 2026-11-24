@@ -405,7 +405,7 @@ static void test_stats_json(void)
 	CHECK(n > 100 && n == (int)strlen(buf), "the sample is written, and its length is right");
 	CHECK(strstr(buf, "\"state\":\"coasting\"") != NULL, "state");
 	CHECK(strstr(buf, "\"minVelocity\":150") != NULL, "the settings in force");
-	CHECK(strstr(buf, "\"history\":[{\"speed\":2410,\"coasted\":true}") != NULL, "history, newest first");
+	CHECK(strstr(buf, "\"history\":[{\"speed\":2410,\"peak\":2890,\"durationMs\":210,\"scrolledPx\":310,\"coasted\":true}") != NULL, "history, newest first");
 	CHECK(buf[0] == '{' && buf[n - 1] == '}', "one object");
 	CHECK(stats_json(small, sizeof(small), &st) == -1, "a too-small buffer is an error, not a cut-off string");
 
